@@ -49,6 +49,7 @@ mod platform {
 mod platform {
     use std::fs::{File, OpenOptions};
     use std::io::{self, Read, Write};
+    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::os::windows::process::CommandExt;
     use std::process::{Child, Command, Stdio};
@@ -57,12 +58,14 @@ mod platform {
     use std::thread;
     use std::time::{Duration, Instant};
 
+    use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
+        AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
     };
-    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+    use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, PeekNamedPipe};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
     use super::Launched;
     use crate::playback::BackendError;
@@ -132,7 +135,7 @@ mod platform {
     /// Job Object dont le seul handle nous appartient : Windows le ferme avec
     /// notre processus, ce qui termine mpv et ses éventuels yt-dlp.
     pub struct ProcessGuard {
-        _job: Option<OwnedHandle>,
+        job: Option<OwnedHandle>,
     }
 
     impl ProcessGuard {
@@ -140,7 +143,45 @@ mod platform {
             let job = kill_on_close_job(child)
                 .inspect_err(|err| log::warn!("mpv pourrait survivre à un arrêt forcé : {err}"))
                 .ok();
-            Self { _job: job }
+            Self { job }
+        }
+
+        /// Vrai si le pipe est servi par mpv ou par un processus qu'il a lancé (un
+        /// raccourci Chocolatey, par exemple). Son nom étant prévisible, un autre
+        /// programme pourrait sinon l'avoir créé avant mpv.
+        fn owns_server_of(&self, stream: &IpcStream, child: &Child) -> io::Result<bool> {
+            let mut server_pid = 0_u32;
+            // SAFETY: le handle du pipe est valide et `server_pid` est accessible en
+            // écriture pendant l'appel.
+            if unsafe { GetNamedPipeServerProcessId(stream.0.as_raw_handle(), &mut server_pid) }
+                == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            if server_pid == child.id() {
+                return Ok(true);
+            }
+            let Some(job) = &self.job else {
+                return Ok(false);
+            };
+
+            // SAFETY: un handle non nul nous appartient et n'est confié qu'à
+            // `OwnedHandle`.
+            let server = unsafe {
+                let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, server_pid);
+                if handle.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                OwnedHandle::from_raw_handle(handle)
+            };
+            let mut in_job = 0;
+            // SAFETY: les deux handles sont valides pendant l'appel.
+            let ok =
+                unsafe { IsProcessInJob(server.as_raw_handle(), job.as_raw_handle(), &mut in_job) };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(in_job != 0)
         }
     }
 
@@ -188,6 +229,12 @@ mod platform {
             .spawn()?;
         let guard = ProcessGuard::attach(&child);
         let stream = connect(&pipe_name, &mut child)?;
+        if !matches!(guard.owns_server_of(&stream, &child), Ok(true)) {
+            log::error!("le pipe {pipe_name} n'appartient pas à mpv");
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(BackendError::UntrustedPeer);
+        }
         Ok(Launched {
             child,
             stream,
@@ -201,7 +248,13 @@ mod platform {
             if matches!(child.try_wait(), Ok(Some(_))) {
                 return Err(BackendError::ExitedEarly);
             }
-            if let Ok(file) = OpenOptions::new().read(true).write(true).open(pipe_name) {
+            // `SECURITY_IDENTIFICATION` : le serveur ne peut pas agir en notre nom.
+            let opened = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .security_qos_flags(SECURITY_IDENTIFICATION)
+                .open(pipe_name);
+            if let Ok(file) = opened {
                 return Ok(IpcStream(file));
             }
             thread::sleep(Duration::from_millis(40));
