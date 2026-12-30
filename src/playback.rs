@@ -19,6 +19,8 @@ pub enum BackendError {
     ExitedEarly,
     #[error("mpv ne répond pas")]
     ConnectTimeout,
+    #[error("un autre programme occupe le canal de commandes de mpv")]
+    UntrustedPeer,
     #[error("mpv n'a pas reçu la commande ({0})")]
     WriteFailed(String),
 }
