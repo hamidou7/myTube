@@ -9,6 +9,7 @@ use mytube::mpv::RepaintCallback;
 use mytube::player::PlayerService;
 use mytube::tray::{TrayAction, TrayHandle, generate_icon_rgba};
 use mytube::ui::MyTubeApp;
+use mytube::window_ctrl;
 use tray_icon::menu::MenuEvent;
 
 fn main() -> eframe::Result {
@@ -24,6 +25,7 @@ fn main() -> eframe::Result {
             .with_title("myTube")
             .with_inner_size([430.0, 520.0])
             .with_min_inner_size([360.0, 420.0])
+            .with_maximize_button(false)
             .with_icon(Arc::new(app_icon)),
         ..Default::default()
     };
@@ -58,14 +60,7 @@ fn main() -> eframe::Result {
                     };
                     match action {
                         TrayAction::ToggleWindow => {
-                            let next_visible = !visible_for_menu.load(Ordering::SeqCst);
-                            visible_for_menu.store(next_visible, Ordering::SeqCst);
-                            ctx_for_menu
-                                .send_viewport_cmd(egui::ViewportCommand::Visible(next_visible));
-                            if next_visible {
-                                ctx_for_menu.send_viewport_cmd(egui::ViewportCommand::Focus);
-                            }
-                            ctx_for_menu.request_repaint();
+                            window_ctrl::toggle_window(&ctx_for_menu, &visible_for_menu);
                         }
                         TrayAction::PasteAndPlay => {
                             let _ = player_for_menu.paste_and_play();

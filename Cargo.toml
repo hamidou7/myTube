@@ -15,5 +15,9 @@ thiserror = "2.0"
 tray-icon = "0.29"
 url = "2.5"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSResponder"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 raw-window-handle = "0.6"

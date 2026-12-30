@@ -8,6 +8,7 @@ use crate::media_keys::MediaKeysBridge;
 use crate::mpv::protocol::{PlaybackStatus, format_time};
 use crate::player::{PlayerService, UiSnapshot};
 use crate::tray::TrayHandle;
+use crate::window_ctrl;
 
 const ACCENT: Color32 = Color32::from_rgb(232, 56, 52);
 const GOLD: Color32 = Color32::from_rgb(245, 195, 68);
@@ -100,9 +101,7 @@ impl MyTubeApp {
                     .on_hover_text("Réduire dans la barre de menu sans couper le son")
                     .clicked()
                 {
-                    self.window_visible.store(false, Ordering::SeqCst);
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    window_ctrl::hide_window(ui.ctx(), &self.window_visible);
                 }
 
                 let (badge_text, badge_color) = status_badge(snapshot.playback.status);
@@ -522,8 +521,7 @@ impl eframe::App for MyTubeApp {
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting.load(Ordering::SeqCst) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.window_visible.store(false, Ordering::SeqCst);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            window_ctrl::hide_window(&ctx, &self.window_visible);
         }
 
         self.player.process_mpv_events();

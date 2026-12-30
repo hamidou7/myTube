@@ -6,3 +6,4 @@ pub mod queue;
 pub mod tray;
 pub mod ui;
 pub mod url;
+pub mod window_ctrl;
