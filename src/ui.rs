@@ -2,41 +2,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke, Vec2, Visuals};
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2,
+};
 
 use crate::media_keys::MediaKeysBridge;
 use crate::mpv::protocol::{PlaybackStatus, format_time};
 use crate::player::{PlayerService, UiSnapshot};
+use crate::theme::ThemePalette;
 use crate::tray::TrayHandle;
+use crate::widgets::{IconKind, app_badge, icon_button, primary_play_button, slim_slider};
 use crate::window_ctrl;
-
-const ACCENT: Color32 = Color32::from_rgb(232, 56, 52);
-const GOLD: Color32 = Color32::from_rgb(245, 195, 68);
-const SURFACE_BG: Color32 = Color32::from_rgb(22, 22, 26);
-const CARD_BG: Color32 = Color32::from_rgb(33, 34, 40);
-const TAB_ACTIVE_BG: Color32 = Color32::from_rgb(56, 58, 70);
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(240, 242, 246);
-const TEXT_MUTED: Color32 = Color32::from_rgb(162, 167, 178);
-
-pub fn dark_visuals() -> Visuals {
-    let mut v = Visuals::dark();
-    v.panel_fill = SURFACE_BG;
-    v.window_fill = SURFACE_BG;
-    v.extreme_bg_color = Color32::from_rgb(20, 20, 24);
-    v.faint_bg_color = Color32::from_rgb(38, 39, 46);
-    v.widgets.noninteractive.fg_stroke.color = TEXT_PRIMARY;
-    v.widgets.inactive.bg_fill = Color32::from_rgb(48, 50, 60);
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(44, 46, 56);
-    v.widgets.inactive.fg_stroke.color = TEXT_PRIMARY;
-    v.widgets.hovered.bg_fill = Color32::from_rgb(64, 66, 78);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(60, 62, 74);
-    v.widgets.hovered.fg_stroke.color = Color32::WHITE;
-    v.widgets.active.bg_fill = Color32::from_rgb(76, 78, 92);
-    v.widgets.active.fg_stroke.color = Color32::WHITE;
-    v.selection.bg_fill = Color32::from_rgb(66, 98, 150);
-    v.selection.stroke.color = Color32::WHITE;
-    v
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ListTab {
@@ -84,104 +60,176 @@ impl MyTubeApp {
         }
     }
 
-    fn render_header(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot) {
+    fn render_header(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot, p: &ThemePalette) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("myTube").size(19.0).strong().color(Color32::WHITE));
-            ui.label(RichText::new("Radio YouTube").size(12.0).color(TEXT_MUTED));
+            app_badge(ui, 24.0, p);
+            ui.add_space(2.0);
+            ui.label(RichText::new("myTube").size(17.0).strong().color(p.text_primary));
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("Quitter").clicked() {
+            let (dot_color, status_text) = status_indicator(snapshot.playback.status, p);
+            ui.add_space(4.0);
+            Frame::new()
+                .fill(p.control_bg)
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(8, 2))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
+                        ui.painter().circle_filled(dot_rect.center(), 3.2, dot_color);
+                        ui.label(RichText::new(status_text).size(11.0).color(p.text_secondary));
+                    });
+                });
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let quit_btn = egui::Button::new(
+                    RichText::new("Quitter").size(11.5).color(p.text_secondary),
+                )
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::NONE);
+                if ui
+                    .add(quit_btn)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Arrêter la radio et fermer myTube")
+                    .clicked()
+                {
                     self.quitting.store(true, Ordering::SeqCst);
                     self.player.shutdown();
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
 
+                let hide_btn = egui::Button::new(
+                    RichText::new("Masquer").size(11.5).color(p.text_secondary),
+                )
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::NONE);
                 if ui
-                    .small_button("Masquer")
-                    .on_hover_text("Réduire dans la barre de menu sans couper le son")
+                    .add(hide_btn)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Masquer en arrière-plan sans couper le son")
                     .clicked()
                 {
                     window_ctrl::hide_window(ui.ctx(), &self.window_visible);
                 }
-
-                let (badge_text, badge_color) = status_badge(snapshot.playback.status);
-                ui.label(RichText::new(badge_text).size(11.0).strong().color(badge_color));
             });
         });
     }
 
-    fn render_url_bar(&mut self, ui: &mut egui::Ui) {
-        card_frame().show(ui, |ui| {
+    fn render_url_bar(&mut self, ui: &mut egui::Ui, p: &ThemePalette) {
+        card_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new("Coller un lien YouTube (vidéo, live ou playlist)")
-                    .size(12.0)
-                    .color(TEXT_MUTED),
-            );
-            ui.add_space(4.0);
+            let has_text = !self.url_input.trim().is_empty();
 
-            let input_resp = ui.add(
-                egui::TextEdit::singleline(&mut self.url_input)
-                    .hint_text("https://www.youtube.com/watch?v=...")
-                    .desired_width(f32::INFINITY),
-            );
-
-            let enter_pressed =
-                input_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-
-            ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let play_btn =
-                    egui::Button::new(RichText::new("Lire maintenant").color(Color32::WHITE))
-                        .fill(ACCENT);
-                if ui.add(play_btn).clicked() || enter_pressed {
+                let paste_w = 30.0;
+                let input_w = (ui.available_width() - paste_w - 6.0).max(120.0);
+
+                let input_resp = ui.add_sized(
+                    [input_w, 30.0],
+                    egui::TextEdit::singleline(&mut self.url_input)
+                        .hint_text("Coller un lien YouTube (vidéo, live, playlist)...")
+                        .margin(Margin::symmetric(10, 6)),
+                );
+
+                let enter_pressed =
+                    input_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if enter_pressed && has_text {
                     self.submit_play_now();
                 }
 
-                if ui.button("+ File").clicked() {
-                    self.submit_enqueue();
-                }
-
-                if ui
-                    .button("+ Favori")
-                    .on_hover_text("Enregistrer ce lien dans tes favoris")
-                    .clicked()
-                {
-                    self.submit_favorite();
-                }
-
-                if ui
-                    .button("Coller & lire")
-                    .on_hover_text("Lit directement le lien YouTube copié dans le presse-papiers")
-                    .clicked()
+                if icon_button(
+                    ui,
+                    30.0,
+                    IconKind::Clipboard,
+                    p.text_secondary,
+                    false,
+                    true,
+                    p,
+                )
+                .on_hover_text("Coller et lire le lien du presse-papiers")
+                .clicked()
                 {
                     let _ = self.player.paste_and_play();
                 }
             });
+
+            ui.add_space(7.0);
+            ui.horizontal(|ui| {
+                let play_fill = if has_text { p.accent } else { p.control_bg };
+                let play_fg = if has_text { Color32::WHITE } else { p.text_muted };
+                let play_btn = egui::Button::new(RichText::new("Lire").strong().color(play_fg))
+                    .fill(play_fill)
+                    .corner_radius(CornerRadius::same(7));
+                if ui
+                    .add_enabled(has_text, play_btn)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    self.submit_play_now();
+                }
+
+                let sec_btn = |label: &str| {
+                    let fg = if has_text { p.text_primary } else { p.text_muted };
+                    egui::Button::new(RichText::new(label).size(12.0).color(fg))
+                        .fill(p.control_bg)
+                        .corner_radius(CornerRadius::same(7))
+                };
+
+                if ui
+                    .add_enabled(has_text, sec_btn("+ File"))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    self.submit_enqueue();
+                }
+
+                if ui
+                    .add_enabled(has_text, sec_btn("+ Favori"))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    self.submit_favorite();
+                }
+            });
         });
     }
 
-    fn render_now_playing(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot) {
-        card_frame().show(ui, |ui| {
+    fn render_now_playing(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot, p: &ThemePalette) {
+        card_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let pb = &snapshot.playback;
             let current_title = current_display_title(snapshot);
+
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(&current_title)
-                        .size(14.0)
-                        .strong()
-                        .color(Color32::WHITE),
+                let star_space = if snapshot.current_index.is_some() { 32.0 } else { 0.0 };
+                let title_w = (ui.available_width() - star_space).max(100.0);
+
+                ui.allocate_ui_with_layout(
+                    Vec2::new(title_w, 22.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&current_title)
+                                    .size(15.0)
+                                    .strong()
+                                    .color(p.text_primary),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&current_title);
+                    },
                 );
+
                 if snapshot.current_index.is_some() {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (label, color) = if snapshot.current_is_favorite {
-                            ("★ Favori", GOLD)
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let (kind, color) = if snapshot.current_is_favorite {
+                            (IconKind::StarFilled, p.gold)
                         } else {
-                            ("☆ Favori", TEXT_PRIMARY)
+                            (IconKind::StarOutline, p.text_muted)
                         };
-                        if ui
-                            .small_button(RichText::new(label).color(color))
-                            .on_hover_text("Sauvegarder / retirer cette station des favoris")
+                        if icon_button(ui, 28.0, kind, color, false, true, p)
+                            .on_hover_text("Ajouter / retirer des favoris")
                             .clicked()
                         {
                             self.player.toggle_favorite_current();
@@ -189,283 +237,532 @@ impl MyTubeApp {
                     });
                 }
             });
-            ui.add_space(6.0);
 
-            let pb = &snapshot.playback;
-            if let Some(duration) = pb.duration_secs {
-                let mut pos = self.seeking_value.unwrap_or(pb.position_secs).min(duration);
-                let slider = egui::Slider::new(&mut pos, 0.0..=duration)
-                    .show_value(false)
-                    .trailing_fill(true);
-                let response = ui.add_sized([ui.available_width(), 18.0], slider);
-                if response.dragged() {
-                    self.seeking_value = Some(pos);
-                } else if response.drag_stopped() || response.changed() {
-                    self.seeking_value = None;
-                    self.player.seek(pos);
-                }
-
+            if pb.is_live() {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format_time(pos)).size(11.0).color(TEXT_MUTED));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format_time(duration))
-                                .size(11.0)
-                                .color(TEXT_MUTED),
-                        );
-                    });
-                });
-            } else if pb.is_live() {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("● LIVE").size(11.0).strong().color(ACCENT));
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
+                    ui.painter().circle_filled(dot_r.center(), 3.2, p.accent);
+                    ui.label(RichText::new("DIRECT").size(10.5).strong().color(p.accent));
                     ui.label(
                         RichText::new(format_time(pb.position_secs))
                             .size(11.0)
-                            .color(TEXT_MUTED),
+                            .monospace()
+                            .color(p.text_muted),
                     );
+                });
+            } else if let Some(duration) = pb.duration_secs {
+                ui.add_space(4.0);
+                let pos = self.seeking_value.unwrap_or(pb.position_secs).min(duration);
+                let slider = slim_slider(
+                    ui,
+                    pos,
+                    0.0,
+                    duration,
+                    ui.available_width(),
+                    p.accent,
+                    p.track_bg,
+                );
+                if slider.dragging {
+                    self.seeking_value = Some(slider.value);
+                } else if slider.committed {
+                    self.seeking_value = None;
+                    self.player.seek(slider.value);
+                }
+
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format_time(slider.value))
+                            .size(11.0)
+                            .monospace()
+                            .color(p.text_muted),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format_time(duration))
+                                .size(11.0)
+                                .monospace()
+                                .color(p.text_muted),
+                        );
+                    });
                 });
             } else {
                 ui.label(
-                    RichText::new("Aucune piste en cours")
-                        .size(11.5)
-                        .color(TEXT_MUTED),
+                    RichText::new("Aucune diffusion active")
+                        .size(12.0)
+                        .color(p.text_muted),
                 );
             }
 
-            ui.add_space(8.0);
+            ui.add_space(10.0);
+
+            let is_playing = matches!(
+                pb.status,
+                PlaybackStatus::Playing | PlaybackStatus::Buffering
+            );
+            let is_loading = pb.status == PlaybackStatus::Loading;
+
             ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(snapshot.has_previous, egui::Button::new("<<"))
-                    .on_hover_text("Piste précédente")
-                    .clicked()
+                let controls_w = 30.0 * 4.0 + 42.0 + 12.0 * 4.0;
+                let left_pad = ((ui.available_width() - controls_w) * 0.5).max(0.0);
+                ui.add_space(left_pad);
+                ui.spacing_mut().item_spacing.x = 12.0;
+
+                if icon_button(
+                    ui,
+                    30.0,
+                    IconKind::Repeat,
+                    p.text_secondary,
+                    snapshot.repeat_one,
+                    true,
+                    p,
+                )
+                .on_hover_text("Répéter la piste en boucle")
+                .clicked()
+                {
+                    self.player.set_repeat_one(!snapshot.repeat_one);
+                }
+
+                if icon_button(
+                    ui,
+                    30.0,
+                    IconKind::Previous,
+                    p.text_primary,
+                    false,
+                    snapshot.has_previous,
+                    p,
+                )
+                .on_hover_text("Piste précédente")
+                .clicked()
                 {
                     self.player.previous();
                 }
 
-                let play_label = match pb.status {
-                    PlaybackStatus::Playing | PlaybackStatus::Buffering => "Pause",
-                    PlaybackStatus::Loading => "Chargement...",
-                    PlaybackStatus::Paused | PlaybackStatus::Idle => "Lecture",
-                };
-                if ui
-                    .add_sized([86.0, 26.0], egui::Button::new(play_label))
+                if primary_play_button(ui, is_playing, is_loading, p)
+                    .on_hover_text(if is_playing { "Pause" } else { "Lecture" })
                     .clicked()
                 {
                     self.player.toggle_pause();
                 }
 
-                if ui
-                    .add_enabled(snapshot.has_next, egui::Button::new(">>"))
-                    .on_hover_text("Piste suivante")
-                    .clicked()
+                if icon_button(
+                    ui,
+                    30.0,
+                    IconKind::Next,
+                    p.text_primary,
+                    false,
+                    snapshot.has_next,
+                    p,
+                )
+                .on_hover_text("Piste suivante")
+                .clicked()
                 {
                     self.player.next();
                 }
 
-                if ui.button("Stop").clicked() {
-                    self.player.stop();
-                }
-
-                let mut repeat = snapshot.repeat_one;
-                let repeat_btn = egui::Button::new(
-                    RichText::new("Boucle").color(if repeat { Color32::WHITE } else { TEXT_PRIMARY }),
+                if icon_button(
+                    ui,
+                    30.0,
+                    IconKind::Stop,
+                    p.text_secondary,
+                    false,
+                    !pb.idle,
+                    p,
                 )
-                .fill(if repeat { ACCENT } else { Color32::from_rgb(48, 50, 60) });
-                if ui.add(repeat_btn).clicked() {
-                    repeat = !repeat;
-                    self.player.set_repeat_one(repeat);
+                .on_hover_text("Arrêter la lecture")
+                .clicked()
+                {
+                    self.player.stop();
                 }
             });
 
-            ui.add_space(8.0);
+            ui.add_space(10.0);
+
             ui.horizontal(|ui| {
-                let mute_label = if pb.muted { "Muet" } else { "Son" };
-                if ui.small_button(mute_label).clicked() {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let vol_icon = if pb.muted || pb.volume <= 0.5 {
+                    IconKind::Muted
+                } else {
+                    IconKind::Volume
+                };
+                if icon_button(ui, 26.0, vol_icon, p.text_secondary, pb.muted, true, p)
+                    .on_hover_text(if pb.muted { "Réactiver le son" } else { "Couper le son" })
+                    .clicked()
+                {
                     self.player.toggle_mute();
                 }
 
-                let mut vol = pb.volume;
-                let vol_resp = ui.add(
-                    egui::Slider::new(&mut vol, 0.0..=100.0)
-                        .show_value(false)
-                        .trailing_fill(true),
+                let slider_w = (ui.available_width() - 40.0).max(80.0);
+                let vol_slider = slim_slider(
+                    ui,
+                    if pb.muted { 0.0 } else { pb.volume },
+                    0.0,
+                    100.0,
+                    slider_w,
+                    p.accent,
+                    p.track_bg,
                 );
-                if vol_resp.changed() {
-                    self.player.set_volume(vol);
+                if vol_slider.dragging || vol_slider.committed {
+                    if pb.muted && vol_slider.value > 0.0 {
+                        self.player.toggle_mute();
+                    }
+                    self.player.set_volume(vol_slider.value);
                 }
-                ui.label(
-                    RichText::new(format!("{}%", vol.round() as u32))
-                        .size(11.5)
-                        .color(TEXT_MUTED),
-                );
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let pct = if pb.muted { 0 } else { pb.volume.round() as u32 };
+                    ui.label(
+                        RichText::new(format!("{pct}%"))
+                            .size(11.0)
+                            .monospace()
+                            .color(p.text_muted),
+                    );
+                });
             });
         });
     }
 
-    fn render_lists(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot) {
+    fn render_lists(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot, p: &ThemePalette) {
         ui.horizontal(|ui| {
-            let queue_active = self.active_tab == ListTab::Queue;
-            let queue_label = format!("File d'attente ({})", snapshot.items.len());
-            let queue_btn = tab_button(queue_label, queue_active, TEXT_PRIMARY);
-            if ui.add(queue_btn).clicked() {
-                self.active_tab = ListTab::Queue;
-            }
+            Frame::new()
+                .fill(p.segment_bg)
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(3))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if segment_tab(
+                        ui,
+                        &format!("File ({})", snapshot.items.len()),
+                        self.active_tab == ListTab::Queue,
+                        p,
+                    )
+                    .clicked()
+                    {
+                        self.active_tab = ListTab::Queue;
+                    }
+                    if segment_tab(
+                        ui,
+                        &format!("Favoris ({})", snapshot.favorites.len()),
+                        self.active_tab == ListTab::Favorites,
+                        p,
+                    )
+                    .clicked()
+                    {
+                        self.active_tab = ListTab::Favorites;
+                    }
+                });
 
-            let fav_active = self.active_tab == ListTab::Favorites;
-            let fav_color = if fav_active || !snapshot.favorites.is_empty() {
-                GOLD
-            } else {
-                TEXT_PRIMARY
-            };
-            let fav_label = format!("★ Favoris ({})", snapshot.favorites.len());
-            let fav_btn = tab_button(fav_label, fav_active, fav_color);
-            if ui.add(fav_btn).clicked() {
-                self.active_tab = ListTab::Favorites;
-            }
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.active_tab == ListTab::Queue
-                    && !snapshot.items.is_empty()
-                    && ui.small_button("Vider").clicked()
-                {
-                    self.player.clear_queue();
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.active_tab == ListTab::Queue && !snapshot.items.is_empty() {
+                    let clear_btn = egui::Button::new(
+                        RichText::new("Vider").size(11.5).color(p.text_muted),
+                    )
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::NONE);
+                    if ui
+                        .add(clear_btn)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        self.player.clear_queue();
+                    }
                 }
             });
         });
-        ui.add_space(4.0);
+
+        ui.add_space(6.0);
 
         match self.active_tab {
-            ListTab::Queue => self.render_queue_card(ui, snapshot),
-            ListTab::Favorites => self.render_favorites_card(ui, snapshot),
+            ListTab::Queue => self.render_queue_card(ui, snapshot, p),
+            ListTab::Favorites => self.render_favorites_card(ui, snapshot, p),
         }
     }
 
-    fn render_queue_card(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot) {
-        card_frame().show(ui, |ui| {
+    fn render_queue_card(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot, p: &ThemePalette) {
+        card_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if snapshot.items.is_empty() {
-                ui.label(
-                    RichText::new("Colle un lien YouTube ci-dessus ou lance un favori.")
-                        .size(12.0)
-                        .color(TEXT_MUTED),
-                );
+                ui.vertical_centered(|ui| {
+                    ui.add_space(18.0);
+                    ui.label(
+                        RichText::new("La file d'attente est vide")
+                            .size(13.0)
+                            .strong()
+                            .color(p.text_secondary),
+                    );
+                    ui.label(
+                        RichText::new("Colle un lien ci-dessus ou lance un de tes favoris.")
+                            .size(11.5)
+                            .color(p.text_muted),
+                    );
+                    ui.add_space(18.0);
+                });
                 return;
             }
 
+            let list_h = (ui.available_height() - 4.0).clamp(110.0, 260.0);
             egui::ScrollArea::vertical()
-                .max_height(210.0)
+                .max_height(list_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
                     for (idx, item) in snapshot.items.iter().enumerate() {
                         let is_current = snapshot.current_index == Some(idx);
                         let is_fav = snapshot.favorites.iter().any(|f| f.url == item.url);
 
-                        ui.horizontal(|ui| {
-                            let prefix = if is_current { ">" } else { " " };
-                            let label_color = if is_current { ACCENT } else { TEXT_PRIMARY };
-                            let text = RichText::new(format!("{prefix} {}. {}", idx + 1, item.title))
-                                .size(12.5)
-                                .color(label_color);
+                        let row_bg = if is_current {
+                            p.row_active
+                        } else {
+                            Color32::TRANSPARENT
+                        };
 
-                            if ui.selectable_label(is_current, text).clicked() {
-                                self.player.select_index(idx);
-                            }
-
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.small_button("x").on_hover_text("Retirer").clicked() {
-                                        self.player.remove_at(idx);
-                                    }
-                                    let (star, color) =
-                                        if is_fav { ("★", GOLD) } else { ("☆", TEXT_MUTED) };
-                                    if ui
-                                        .small_button(RichText::new(star).color(color))
-                                        .on_hover_text("Ajouter / retirer des favoris")
-                                        .clicked()
-                                    {
-                                        self.player.toggle_favorite_item(
-                                            &item.url,
-                                            &item.title,
-                                            item.is_playlist,
+                        Frame::new()
+                            .fill(row_bg)
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(Margin::symmetric(8, 5))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    if is_current {
+                                        let (bar, _) = ui.allocate_exact_size(
+                                            Vec2::new(3.0, 16.0),
+                                            Sense::hover(),
+                                        );
+                                        ui.painter().rect_filled(
+                                            bar,
+                                            CornerRadius::same(2),
+                                            p.accent,
                                         );
                                     }
-                                },
-                            );
-                        });
+
+                                    let actions_w = 56.0;
+                                    let text_w = (ui.available_width() - actions_w).max(80.0);
+                                    let title_color = if is_current {
+                                        p.accent
+                                    } else {
+                                        p.text_primary
+                                    };
+
+                                    let clicked = ui
+                                        .allocate_ui_with_layout(
+                                            Vec2::new(text_w, 22.0),
+                                            Layout::left_to_right(Align::Center),
+                                            |ui| {
+                                                let lbl = egui::Label::new(
+                                                    RichText::new(&item.title)
+                                                        .size(12.5)
+                                                        .color(title_color),
+                                                )
+                                                .truncate()
+                                                .sense(Sense::click());
+                                                ui.add(lbl)
+                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                    .on_hover_text(&item.title)
+                                                    .clicked()
+                                            },
+                                        )
+                                        .inner;
+
+                                    if clicked {
+                                        self.player.select_index(idx);
+                                    }
+
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.spacing_mut().item_spacing.x = 2.0;
+                                        if icon_button(
+                                            ui,
+                                            24.0,
+                                            IconKind::Close,
+                                            p.text_muted,
+                                            false,
+                                            true,
+                                            p,
+                                        )
+                                        .on_hover_text("Retirer de la file")
+                                        .clicked()
+                                        {
+                                            self.player.remove_at(idx);
+                                        }
+
+                                        let (star_kind, star_color) = if is_fav {
+                                            (IconKind::StarFilled, p.gold)
+                                        } else {
+                                            (IconKind::StarOutline, p.text_muted)
+                                        };
+                                        if icon_button(
+                                            ui, 24.0, star_kind, star_color, false, true, p,
+                                        )
+                                        .on_hover_text("Ajouter / retirer des favoris")
+                                        .clicked()
+                                        {
+                                            self.player.toggle_favorite_item(
+                                                &item.url,
+                                                &item.title,
+                                                item.is_playlist,
+                                            );
+                                        }
+                                    });
+                                });
+                            });
                     }
                 });
         });
     }
 
-    fn render_favorites_card(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot) {
-        card_frame().show(ui, |ui| {
+    fn render_favorites_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: &UiSnapshot,
+        p: &ThemePalette,
+    ) {
+        card_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if snapshot.favorites.is_empty() {
-                ui.label(
-                    RichText::new(
-                        "Aucun favori sauvegardé. Clique sur + Favori ou ☆ Favori sur une piste.",
-                    )
-                    .size(12.0)
-                    .color(TEXT_MUTED),
-                );
+                ui.vertical_centered(|ui| {
+                    ui.add_space(18.0);
+                    ui.label(
+                        RichText::new("Aucune station favorite")
+                            .size(13.0)
+                            .strong()
+                            .color(p.text_secondary),
+                    );
+                    ui.label(
+                        RichText::new("Clique sur + Favori ou l'étoile pour enregistrer un lien.")
+                            .size(11.5)
+                            .color(p.text_muted),
+                    );
+                    ui.add_space(18.0);
+                });
                 return;
             }
 
+            let current_url = snapshot
+                .current_index
+                .and_then(|idx| snapshot.items.get(idx))
+                .map(|i| i.url.as_str());
+
+            let list_h = (ui.available_height() - 4.0).clamp(110.0, 260.0);
             egui::ScrollArea::vertical()
-                .max_height(210.0)
+                .max_height(list_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
                     for (idx, fav) in snapshot.favorites.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            let text = RichText::new(format!("★ {}", fav.title))
-                                .size(12.5)
-                                .color(TEXT_PRIMARY);
-                            if ui
-                                .selectable_label(false, text)
-                                .on_hover_text(&fav.url)
-                                .clicked()
-                            {
-                                self.player.play_favorite(idx);
-                            }
+                        let is_playing_this =
+                            !snapshot.playback.idle && current_url == Some(fav.url.as_str());
+                        let row_bg = if is_playing_this {
+                            p.row_active
+                        } else {
+                            Color32::TRANSPARENT
+                        };
 
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.small_button("x").on_hover_text("Supprimer").clicked() {
-                                        self.player.remove_favorite_at(idx);
+                        Frame::new()
+                            .fill(row_bg)
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(Margin::symmetric(8, 5))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    let (star_r, _) =
+                                        ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                    crate::widgets::draw_icon(
+                                        ui.painter(),
+                                        star_r,
+                                        IconKind::StarFilled,
+                                        p.gold,
+                                    );
+
+                                    let actions_w = 56.0;
+                                    let text_w = (ui.available_width() - actions_w).max(80.0);
+                                    let text_color = if is_playing_this {
+                                        p.accent
+                                    } else {
+                                        p.text_primary
+                                    };
+
+                                    let clicked = ui
+                                        .allocate_ui_with_layout(
+                                            Vec2::new(text_w, 22.0),
+                                            Layout::left_to_right(Align::Center),
+                                            |ui| {
+                                                let lbl = egui::Label::new(
+                                                    RichText::new(&fav.title)
+                                                        .size(12.5)
+                                                        .color(text_color),
+                                                )
+                                                .truncate()
+                                                .sense(Sense::click());
+                                                ui.add(lbl)
+                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                    .on_hover_text(format!(
+                                                        "Cliquer pour lire\n{}",
+                                                        fav.url
+                                                    ))
+                                                    .clicked()
+                                            },
+                                        )
+                                        .inner;
+
+                                    if clicked {
+                                        self.player.play_favorite(idx);
                                     }
-                                    if ui
-                                        .small_button("+")
+
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.spacing_mut().item_spacing.x = 2.0;
+                                        if icon_button(
+                                            ui,
+                                            24.0,
+                                            IconKind::Close,
+                                            p.text_muted,
+                                            false,
+                                            true,
+                                            p,
+                                        )
+                                        .on_hover_text("Supprimer des favoris")
+                                        .clicked()
+                                        {
+                                            self.player.remove_favorite_at(idx);
+                                        }
+
+                                        if icon_button(
+                                            ui,
+                                            24.0,
+                                            IconKind::Plus,
+                                            p.text_secondary,
+                                            false,
+                                            true,
+                                            p,
+                                        )
                                         .on_hover_text("Ajouter à la file d'attente")
                                         .clicked()
-                                    {
-                                        self.player.enqueue_favorite(idx);
-                                    }
-                                },
-                            );
-                        });
+                                        {
+                                            self.player.enqueue_favorite(idx);
+                                        }
+                                    });
+                                });
+                            });
                     }
                 });
         });
     }
 
-    fn render_banners(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot) {
+    fn render_banners(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot, p: &ThemePalette) {
         if let Some(err) = &snapshot.last_error {
             Frame::new()
-                .fill(Color32::from_rgb(72, 26, 26))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::same(8))
+                .fill(p.error_bg)
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(err)
-                                .size(11.5)
-                                .color(Color32::from_rgb(255, 190, 190)),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("OK").clicked() {
+                        let msg_w = (ui.available_width() - 32.0).max(80.0);
+                        ui.allocate_ui(Vec2::new(msg_w, 18.0), |ui| {
+                            ui.label(RichText::new(err).size(11.5).color(p.error_text));
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icon_button(ui, 22.0, IconKind::Close, p.error_text, false, true, p)
+                                .clicked()
+                            {
                                 self.player.clear_error();
                             }
                         });
@@ -473,7 +770,9 @@ impl MyTubeApp {
                 });
             ui.add_space(6.0);
         } else if let Some(notice) = &snapshot.status_notice {
-            ui.label(RichText::new(notice).size(11.0).color(TEXT_MUTED));
+            ui.add(
+                egui::Label::new(RichText::new(notice).size(11.0).color(p.text_muted)).truncate(),
+            );
             ui.add_space(4.0);
         }
     }
@@ -539,23 +838,23 @@ impl eframe::App for MyTubeApp {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
 
+        let palette = ThemePalette::from_egui(ui);
+
         let panel_frame = Frame::new()
-            .fill(SURFACE_BG)
-            .inner_margin(Margin::same(14));
+            .fill(palette.surface_bg)
+            .inner_margin(Margin::same(16));
 
         egui::CentralPanel::default()
             .frame(panel_frame)
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
 
-                self.render_header(ui, &snapshot);
-                ui.add_space(6.0);
-                self.render_banners(ui, &snapshot);
-                self.render_url_bar(ui);
-                ui.add_space(6.0);
-                self.render_now_playing(ui, &snapshot);
-                ui.add_space(8.0);
-                self.render_lists(ui, &snapshot);
+                self.render_header(ui, &snapshot, &palette);
+                ui.add_space(2.0);
+                self.render_banners(ui, &snapshot, &palette);
+                self.render_url_bar(ui, &palette);
+                self.render_now_playing(ui, &snapshot, &palette);
+                self.render_lists(ui, &snapshot, &palette);
             });
     }
 
@@ -564,33 +863,46 @@ impl eframe::App for MyTubeApp {
     }
 }
 
-fn card_frame() -> Frame {
+fn card_frame(p: &ThemePalette) -> Frame {
     Frame::new()
-        .fill(CARD_BG)
-        .corner_radius(CornerRadius::same(8))
-        .stroke(Stroke::new(1.0, Color32::from_rgb(52, 54, 64)))
-        .inner_margin(Margin::same(10))
+        .fill(p.card_bg)
+        .corner_radius(CornerRadius::same(12))
+        .stroke(Stroke::new(1.0, p.card_border))
+        .inner_margin(Margin::same(12))
 }
 
-fn tab_button(label: String, active: bool, text_color: Color32) -> egui::Button<'static> {
-    let fill = if active { TAB_ACTIVE_BG } else { CARD_BG };
-    let stroke = if active {
-        Stroke::new(1.0, ACCENT)
+fn segment_tab(ui: &mut egui::Ui, label: &str, active: bool, p: &ThemePalette) -> egui::Response {
+    let fill = if active {
+        p.segment_active
     } else {
-        Stroke::new(1.0, Color32::from_rgb(52, 54, 64))
+        Color32::TRANSPARENT
     };
-    egui::Button::new(RichText::new(label).strong().color(text_color))
+    let text_color = if active {
+        p.text_primary
+    } else {
+        p.text_secondary
+    };
+    let stroke = if active && !p.dark {
+        Stroke::new(1.0, p.card_border)
+    } else {
+        Stroke::NONE
+    };
+
+    let btn = egui::Button::new(RichText::new(label).size(12.0).strong().color(text_color))
         .fill(fill)
         .stroke(stroke)
+        .corner_radius(CornerRadius::same(6))
+        .min_size(Vec2::new(88.0, 24.0));
+    ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn status_badge(status: PlaybackStatus) -> (&'static str, Color32) {
+fn status_indicator(status: PlaybackStatus, p: &ThemePalette) -> (Color32, &'static str) {
     match status {
-        PlaybackStatus::Idle => ("En veille", TEXT_MUTED),
-        PlaybackStatus::Loading => ("Chargement...", Color32::from_rgb(245, 190, 75)),
-        PlaybackStatus::Buffering => ("Mise en tampon...", Color32::from_rgb(245, 190, 75)),
-        PlaybackStatus::Playing => ("En lecture", Color32::from_rgb(80, 210, 120)),
-        PlaybackStatus::Paused => ("En pause", Color32::from_rgb(130, 180, 250)),
+        PlaybackStatus::Idle => (p.text_muted, "En veille"),
+        PlaybackStatus::Loading => (p.status_loading, "Chargement"),
+        PlaybackStatus::Buffering => (p.status_loading, "Tampon"),
+        PlaybackStatus::Playing => (p.status_playing, "En lecture"),
+        PlaybackStatus::Paused => (p.status_paused, "En pause"),
     }
 }
 

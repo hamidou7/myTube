@@ -23,8 +23,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("myTube")
-            .with_inner_size([430.0, 520.0])
-            .with_min_inner_size([360.0, 420.0])
+            .with_inner_size([440.0, 560.0])
+            .with_min_inner_size([380.0, 460.0])
             .with_maximize_button(false)
             .with_icon(Arc::new(app_icon)),
         ..Default::default()
@@ -34,8 +34,7 @@ fn main() -> eframe::Result {
         "myTube",
         options,
         Box::new(|cc| {
-            cc.egui_ctx.set_theme(egui::Theme::Dark);
-            cc.egui_ctx.set_visuals(mytube::ui::dark_visuals());
+            mytube::theme::apply_adaptive_theme(&cc.egui_ctx);
 
             let ctx_for_repaint = cc.egui_ctx.clone();
             let repaint: RepaintCallback = Arc::new(move || {
