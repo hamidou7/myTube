@@ -41,8 +41,8 @@ Tu peux ensuite lancer **myTube** directement depuis Spotlight, le Launchpad ou 
 Les workflows GitHub Actions dans `.github/workflows/` vérifient les tests et `clippy` sur macOS et Windows à chaque push sur `main`. Pour publier une release avec les binaires macOS et Windows :
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 ## Tests
