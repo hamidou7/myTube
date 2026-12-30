@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex, Weak};
 
+use crate::favorites::{FavoriteStation, FavoritesStore};
 use crate::mpv::protocol::{MpvEvent, PlaybackState};
 use crate::mpv::{MpvController, RepaintCallback, check_ytdlp_available};
 use crate::queue::{PlayQueue, QueueItem, RemoveOutcome};
@@ -10,6 +11,8 @@ pub struct UiSnapshot {
     pub playback: PlaybackState,
     pub items: Vec<QueueItem>,
     pub current_index: Option<usize>,
+    pub current_is_favorite: bool,
+    pub favorites: Vec<FavoriteStation>,
     pub repeat_one: bool,
     pub has_next: bool,
     pub has_previous: bool,
@@ -22,6 +25,7 @@ pub struct UiSnapshot {
 pub struct PlayerService {
     mpv: Mutex<Option<MpvController>>,
     queue: Mutex<PlayQueue>,
+    favorites: Mutex<FavoritesStore>,
     last_error: Mutex<Option<String>>,
     status_notice: Mutex<Option<String>>,
     ytdlp_ready: bool,
@@ -32,6 +36,8 @@ impl PlayerService {
     pub fn new(repaint: RepaintCallback) -> Arc<Self> {
         let ytdlp_ready = check_ytdlp_available();
         let initial_error = Mutex::new(None);
+        let favorites = Mutex::new(FavoritesStore::load_default());
+
         let service = Arc::new_cyclic(|weak: &Weak<Self>| {
             let weak_cb = Weak::clone(weak);
             let repaint_cb = Arc::clone(&repaint);
@@ -58,6 +64,7 @@ impl PlayerService {
             Self {
                 mpv: Mutex::new(mpv),
                 queue: Mutex::new(PlayQueue::new()),
+                favorites,
                 last_error: initial_error,
                 status_notice: Mutex::new(None),
                 ytdlp_ready,
@@ -83,15 +90,27 @@ impl PlayerService {
             Err(_) => (PlaybackState::default(), false),
         };
 
-        let (items, current_index, repeat_one, has_next, has_previous) = match self.queue.lock() {
-            Ok(q) => (
-                q.items().to_vec(),
-                q.current_index(),
-                q.repeat_one(),
-                q.has_next(),
-                q.has_previous(),
-            ),
-            Err(_) => (Vec::new(), None, false, false, false),
+        let (items, current_index, current_url, repeat_one, has_next, has_previous) =
+            match self.queue.lock() {
+                Ok(q) => (
+                    q.items().to_vec(),
+                    q.current_index(),
+                    q.current().map(|i| i.url.clone()),
+                    q.repeat_one(),
+                    q.has_next(),
+                    q.has_previous(),
+                ),
+                Err(_) => (Vec::new(), None, None, false, false, false),
+            };
+
+        let (favorites, current_is_favorite) = match self.favorites.lock() {
+            Ok(store) => {
+                let is_fav = current_url
+                    .as_deref()
+                    .is_some_and(|url| store.contains_url(url));
+                (store.items().to_vec(), is_fav)
+            }
+            Err(_) => (Vec::new(), false),
         };
 
         let last_error = self.last_error.lock().ok().and_then(|g| g.clone());
@@ -101,6 +120,8 @@ impl PlayerService {
             playback,
             items,
             current_index,
+            current_is_favorite,
+            favorites,
             repeat_one,
             has_next,
             has_previous,
@@ -113,56 +134,20 @@ impl PlayerService {
 
     pub fn play_url_now(&self, raw: &str) -> Result<String, String> {
         let parsed = parse_youtube_url(raw).map_err(|e| e.to_string())?;
-        let url_to_play = {
-            let mut q = self
-                .queue
-                .lock()
-                .map_err(|_| "file d'attente indisponible".to_owned())?;
-            q.play_now(
-                parsed.normalized_url.clone(),
-                parsed.fallback_title.clone(),
-                parsed.is_playlist,
-            )
-            .url
-            .clone()
-        };
-
-        self.load_into_mpv(&url_to_play)?;
-        self.clear_error();
-        self.set_notice(format!("Lecture : {}", parsed.fallback_title));
-        (self.repaint)();
-        Ok(parsed.fallback_title)
+        self.play_resolved_now(
+            parsed.normalized_url,
+            parsed.fallback_title,
+            parsed.is_playlist,
+        )
     }
 
     pub fn enqueue_url(&self, raw: &str) -> Result<String, String> {
         let parsed = parse_youtube_url(raw).map_err(|e| e.to_string())?;
-        let start_immediately = {
-            let mut q = self
-                .queue
-                .lock()
-                .map_err(|_| "file d'attente indisponible".to_owned())?;
-            let idx = q.enqueue(
-                parsed.normalized_url.clone(),
-                parsed.fallback_title.clone(),
-                parsed.is_playlist,
-            );
-            if q.current().is_none() {
-                q.select(idx).map(|item| item.url.clone())
-            } else {
-                None
-            }
-        };
-
-        if let Some(url) = start_immediately {
-            self.load_into_mpv(&url)?;
-            self.set_notice(format!("Lecture : {}", parsed.fallback_title));
-        } else {
-            self.set_notice(format!("Ajouté à la file : {}", parsed.fallback_title));
-        }
-
-        self.clear_error();
-        (self.repaint)();
-        Ok(parsed.fallback_title)
+        self.enqueue_resolved(
+            parsed.normalized_url,
+            parsed.fallback_title,
+            parsed.is_playlist,
+        )
     }
 
     pub fn paste_and_play(&self) -> Result<String, String> {
@@ -177,6 +162,93 @@ impl PlayerService {
             (self.repaint)();
         }
         result
+    }
+
+    pub fn toggle_favorite_current(&self) {
+        let current = self.queue.lock().ok().and_then(|q| q.current().cloned());
+        let Some(item) = current else {
+            return;
+        };
+        let live_title = self
+            .mpv
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|c| c.snapshot().title))
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(item.title);
+
+        self.toggle_favorite_item(&item.url, &live_title, item.is_playlist);
+    }
+
+    pub fn toggle_favorite_item(&self, url: &str, title: &str, is_playlist: bool) {
+        let result = self.favorites.lock().map(|mut store| {
+            if store.contains_url(url) {
+                store.remove_by_url(url).map(|_| false)
+            } else {
+                store.upsert(url, title, is_playlist).map(|_| true)
+            }
+        });
+
+        match result {
+            Ok(Ok(true)) => {
+                self.clear_error();
+                self.set_notice(format!("Ajouté aux favoris : {title}"));
+            }
+            Ok(Ok(false)) => {
+                self.clear_error();
+                self.set_notice(format!("Retiré des favoris : {title}"));
+            }
+            Ok(Err(err)) => {
+                self.set_error(format!("Impossible de sauvegarder les favoris : {err}"));
+            }
+            Err(_) => {
+                self.set_error("Stockage des favoris indisponible.");
+            }
+        }
+        (self.repaint)();
+    }
+
+    pub fn play_favorite(&self, index: usize) {
+        let station = self
+            .favorites
+            .lock()
+            .ok()
+            .and_then(|store| store.items().get(index).cloned());
+        if let Some(fav) = station
+            && let Err(err) = self.play_resolved_now(fav.url, fav.title, fav.is_playlist)
+        {
+            self.set_error(err);
+            (self.repaint)();
+        }
+    }
+
+    pub fn enqueue_favorite(&self, index: usize) {
+        let station = self
+            .favorites
+            .lock()
+            .ok()
+            .and_then(|store| store.items().get(index).cloned());
+        if let Some(fav) = station
+            && let Err(err) = self.enqueue_resolved(fav.url, fav.title, fav.is_playlist)
+        {
+            self.set_error(err);
+            (self.repaint)();
+        }
+    }
+
+    pub fn remove_favorite_at(&self, index: usize) {
+        if let Ok(mut store) = self.favorites.lock() {
+            match store.remove_at(index) {
+                Ok(Some(removed)) => {
+                    self.set_notice(format!("Favori supprimé : {}", removed.title));
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    self.set_error(format!("Impossible de mettre à jour les favoris : {err}"));
+                }
+            }
+        }
+        (self.repaint)();
     }
 
     pub fn select_index(&self, index: usize) {
@@ -316,15 +388,11 @@ impl PlayerService {
     }
 
     pub fn remove_at(&self, index: usize) {
-        let outcome = self
-            .queue
-            .lock()
-            .ok()
-            .map(|mut q| {
-                let res = q.remove(index);
-                let next_url = q.current().map(|i| i.url.clone());
-                (res, next_url)
-            });
+        let outcome = self.queue.lock().ok().map(|mut q| {
+            let res = q.remove(index);
+            let next_url = q.current().map(|i| i.url.clone());
+            (res, next_url)
+        });
 
         if let Some((RemoveOutcome::RemovedCurrent { next_index }, next_url)) = outcome {
             match (next_index, next_url) {
@@ -359,8 +427,15 @@ impl PlayerService {
         for event in events {
             match event {
                 MpvEvent::TitleChanged(title) => {
-                    if let Ok(mut q) = self.queue.lock() {
+                    let current_info = self.queue.lock().ok().and_then(|mut q| {
                         q.update_current_title(&title);
+                        q.current().map(|i| (i.url.clone(), i.is_playlist))
+                    });
+                    if let Some((url, is_playlist)) = current_info
+                        && let Ok(mut store) = self.favorites.lock()
+                        && store.contains_url(&url)
+                    {
+                        let _ = store.upsert(url, title, is_playlist);
                     }
                 }
                 MpvEvent::TrackFinished => {
@@ -411,6 +486,58 @@ impl PlayerService {
         if let Ok(mut guard) = self.status_notice.lock() {
             *guard = Some(msg.into());
         }
+    }
+
+    fn play_resolved_now(
+        &self,
+        url: String,
+        title: String,
+        is_playlist: bool,
+    ) -> Result<String, String> {
+        let url_to_play = {
+            let mut q = self
+                .queue
+                .lock()
+                .map_err(|_| "file d'attente indisponible".to_owned())?;
+            q.play_now(url, title.clone(), is_playlist).url.clone()
+        };
+
+        self.load_into_mpv(&url_to_play)?;
+        self.clear_error();
+        self.set_notice(format!("Lecture : {title}"));
+        (self.repaint)();
+        Ok(title)
+    }
+
+    fn enqueue_resolved(
+        &self,
+        url: String,
+        title: String,
+        is_playlist: bool,
+    ) -> Result<String, String> {
+        let start_immediately = {
+            let mut q = self
+                .queue
+                .lock()
+                .map_err(|_| "file d'attente indisponible".to_owned())?;
+            let idx = q.enqueue(url, title.clone(), is_playlist);
+            if q.current().is_none() {
+                q.select(idx).map(|item| item.url.clone())
+            } else {
+                None
+            }
+        };
+
+        if let Some(next_url) = start_immediately {
+            self.load_into_mpv(&next_url)?;
+            self.set_notice(format!("Lecture : {title}"));
+        } else {
+            self.set_notice(format!("Ajouté à la file : {title}"));
+        }
+
+        self.clear_error();
+        (self.repaint)();
+        Ok(title)
     }
 
     fn load_into_mpv(&self, url: &str) -> Result<(), String> {

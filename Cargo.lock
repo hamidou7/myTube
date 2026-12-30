@@ -2310,6 +2310,7 @@ dependencies = [
  "arboard",
  "eframe",
  "raw-window-handle",
+ "serde",
  "serde_json",
  "souvlaki",
  "thiserror 2.0.27",

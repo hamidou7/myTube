@@ -10,9 +10,16 @@ use crate::player::{PlayerService, UiSnapshot};
 use crate::tray::TrayHandle;
 
 const ACCENT: Color32 = Color32::from_rgb(232, 56, 52);
+const GOLD: Color32 = Color32::from_rgb(245, 195, 68);
 const SURFACE_BG: Color32 = Color32::from_rgb(24, 24, 28);
 const CARD_BG: Color32 = Color32::from_rgb(34, 34, 40);
 const TEXT_MUTED: Color32 = Color32::from_rgb(156, 160, 170);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListTab {
+    Queue,
+    Favorites,
+}
 
 pub struct MyTubeApp {
     player: Arc<PlayerService>,
@@ -22,6 +29,7 @@ pub struct MyTubeApp {
     window_visible: Arc<AtomicBool>,
     quitting: Arc<AtomicBool>,
     seeking_value: Option<f64>,
+    active_tab: ListTab,
 }
 
 impl MyTubeApp {
@@ -40,6 +48,7 @@ impl MyTubeApp {
             window_visible,
             quitting,
             seeking_value: None,
+            active_tab: ListTab::Queue,
         }
     }
 
@@ -91,8 +100,9 @@ impl MyTubeApp {
 
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let play_btn = egui::Button::new(RichText::new("Lire maintenant").color(Color32::WHITE))
-                    .fill(ACCENT);
+                let play_btn =
+                    egui::Button::new(RichText::new("Lire maintenant").color(Color32::WHITE))
+                        .fill(ACCENT);
                 if ui.add(play_btn).clicked() || enter_pressed {
                     self.submit_play_now();
                 }
@@ -115,12 +125,30 @@ impl MyTubeApp {
     fn render_now_playing(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot) {
         card_frame().show(ui, |ui| {
             let current_title = current_display_title(snapshot);
-            ui.label(
-                RichText::new(&current_title)
-                    .size(14.0)
-                    .strong()
-                    .color(Color32::WHITE),
-            );
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(&current_title)
+                        .size(14.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                );
+                if snapshot.current_index.is_some() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (label, color) = if snapshot.current_is_favorite {
+                            ("★ Favori", GOLD)
+                        } else {
+                            ("☆ Favori", TEXT_MUTED)
+                        };
+                        if ui
+                            .small_button(RichText::new(label).color(color))
+                            .on_hover_text("Sauvegarder / retirer cette station des favoris")
+                            .clicked()
+                        {
+                            self.player.toggle_favorite_current();
+                        }
+                    });
+                }
+            });
             ui.add_space(6.0);
 
             let pb = &snapshot.playback;
@@ -229,25 +257,49 @@ impl MyTubeApp {
         });
     }
 
-    fn render_queue(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot) {
+    fn render_lists(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot) {
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!("File d'attente ({})", snapshot.items.len()))
-                    .size(13.0)
-                    .strong(),
-            );
+            let queue_label = format!("File d'attente ({})", snapshot.items.len());
+            if ui
+                .selectable_label(self.active_tab == ListTab::Queue, RichText::new(queue_label).strong())
+                .clicked()
+            {
+                self.active_tab = ListTab::Queue;
+            }
+
+            let fav_label = format!("★ Favoris ({})", snapshot.favorites.len());
+            if ui
+                .selectable_label(
+                    self.active_tab == ListTab::Favorites,
+                    RichText::new(fav_label).strong(),
+                )
+                .clicked()
+            {
+                self.active_tab = ListTab::Favorites;
+            }
+
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !snapshot.items.is_empty() && ui.small_button("Vider").clicked() {
+                if self.active_tab == ListTab::Queue
+                    && !snapshot.items.is_empty()
+                    && ui.small_button("Vider").clicked()
+                {
                     self.player.clear_queue();
                 }
             });
         });
         ui.add_space(4.0);
 
+        match self.active_tab {
+            ListTab::Queue => self.render_queue_card(ui, snapshot),
+            ListTab::Favorites => self.render_favorites_card(ui, snapshot),
+        }
+    }
+
+    fn render_queue_card(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot) {
         card_frame().show(ui, |ui| {
             if snapshot.items.is_empty() {
                 ui.label(
-                    RichText::new("Colle un lien YouTube ci-dessus pour démarrer la radio.")
+                    RichText::new("Colle un lien YouTube ci-dessus ou lance un favori.")
                         .size(12.0)
                         .color(TEXT_MUTED),
                 );
@@ -255,11 +307,13 @@ impl MyTubeApp {
             }
 
             egui::ScrollArea::vertical()
-                .max_height(200.0)
+                .max_height(210.0)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     for (idx, item) in snapshot.items.iter().enumerate() {
                         let is_current = snapshot.current_index == Some(idx);
+                        let is_fav = snapshot.favorites.iter().any(|f| f.url == item.url);
+
                         ui.horizontal(|ui| {
                             let prefix = if is_current { ">" } else { " " };
                             let label_color = if is_current { ACCENT } else { Color32::LIGHT_GRAY };
@@ -277,6 +331,70 @@ impl MyTubeApp {
                                     if ui.small_button("x").on_hover_text("Retirer").clicked() {
                                         self.player.remove_at(idx);
                                     }
+                                    let (star, color) =
+                                        if is_fav { ("★", GOLD) } else { ("☆", TEXT_MUTED) };
+                                    if ui
+                                        .small_button(RichText::new(star).color(color))
+                                        .on_hover_text("Ajouter / retirer des favoris")
+                                        .clicked()
+                                    {
+                                        self.player.toggle_favorite_item(
+                                            &item.url,
+                                            &item.title,
+                                            item.is_playlist,
+                                        );
+                                    }
+                                },
+                            );
+                        });
+                    }
+                });
+        });
+    }
+
+    fn render_favorites_card(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot) {
+        card_frame().show(ui, |ui| {
+            if snapshot.favorites.is_empty() {
+                ui.label(
+                    RichText::new(
+                        "Aucun favori sauvegardé. Clique sur ☆ Favori sur une piste ou un live.",
+                    )
+                    .size(12.0)
+                    .color(TEXT_MUTED),
+                );
+                return;
+            }
+
+            egui::ScrollArea::vertical()
+                .max_height(210.0)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for (idx, fav) in snapshot.favorites.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            let text = RichText::new(format!("★ {}", fav.title))
+                                .size(12.5)
+                                .color(Color32::LIGHT_GRAY);
+                            if ui
+                                .selectable_label(false, text)
+                                .on_hover_text(&fav.url)
+                                .clicked()
+                            {
+                                self.player.play_favorite(idx);
+                            }
+
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("x").on_hover_text("Supprimer").clicked() {
+                                        self.player.remove_favorite_at(idx);
+                                    }
+                                    if ui
+                                        .small_button("+")
+                                        .on_hover_text("Ajouter à la file d'attente")
+                                        .clicked()
+                                    {
+                                        self.player.enqueue_favorite(idx);
+                                    }
                                 },
                             );
                         });
@@ -293,7 +411,11 @@ impl MyTubeApp {
                 .inner_margin(Margin::same(8))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(err).size(11.5).color(Color32::from_rgb(255, 190, 190)));
+                        ui.label(
+                            RichText::new(err)
+                                .size(11.5)
+                                .color(Color32::from_rgb(255, 190, 190)),
+                        );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("OK").clicked() {
                                 self.player.clear_error();
@@ -372,7 +494,7 @@ impl eframe::App for MyTubeApp {
                 ui.add_space(6.0);
                 self.render_now_playing(ui, &snapshot);
                 ui.add_space(8.0);
-                self.render_queue(ui, &snapshot);
+                self.render_lists(ui, &snapshot);
             });
     }
 

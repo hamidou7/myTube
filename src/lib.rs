@@ -1,3 +1,4 @@
+pub mod favorites;
 pub mod media_keys;
 pub mod mpv;
 pub mod player;
