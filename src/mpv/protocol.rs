@@ -88,6 +88,7 @@ pub enum MpvMessage {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MpvEvent {
+    FileStarted,
     TrackFinished,
     TitleChanged(String),
     PlaybackError(String),
@@ -173,7 +174,7 @@ pub fn apply_mpv_message(state: &mut PlaybackState, msg: MpvMessage) -> Option<M
             state.position_secs = 0.0;
             state.duration_secs = None;
             state.status = PlaybackStatus::Loading;
-            None
+            Some(MpvEvent::FileStarted)
         }
         MpvMessage::FileLoaded => {
             state.idle = false;
@@ -304,7 +305,10 @@ mod tests {
         let mut state = PlaybackState::default();
 
         let start = parse_mpv_line(r#"{"event":"start-file"}"#).unwrap();
-        assert_eq!(apply_mpv_message(&mut state, start), None);
+        assert_eq!(
+            apply_mpv_message(&mut state, start),
+            Some(MpvEvent::FileStarted)
+        );
         assert_eq!(state.status, PlaybackStatus::Loading);
 
         let loaded = parse_mpv_line(r#"{"event":"file-loaded"}"#).unwrap();

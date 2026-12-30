@@ -2,7 +2,7 @@ use std::thread;
 use std::time::Duration;
 
 use mytube::mpv::protocol::PlaybackStatus;
-use mytube::mpv::{MpvController, check_ytdlp_available, find_executable};
+use mytube::mpv::{AudioBackend, MpvController, check_ytdlp_available, find_executable};
 
 #[test]
 fn mpv_ipc_starts_accepts_commands_and_shuts_down_cleanly() {

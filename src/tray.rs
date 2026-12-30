@@ -1,6 +1,16 @@
-use anyhow::Result;
+use thiserror::Error;
 use tray_icon::menu::{Menu, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+
+#[derive(Debug, Error)]
+pub enum TrayError {
+    #[error("failed to build tray menu: {0}")]
+    Menu(#[from] tray_icon::menu::Error),
+    #[error("failed to build tray icon image: {0}")]
+    Icon(#[from] tray_icon::BadIcon),
+    #[error("failed to initialize system tray: {0}")]
+    Tray(#[from] tray_icon::Error),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
@@ -48,7 +58,7 @@ pub struct TrayHandle {
 }
 
 impl TrayHandle {
-    pub fn create() -> Result<Self> {
+    pub fn create() -> Result<Self, TrayError> {
         let menu = Menu::new();
         let toggle_window = MenuItem::new("Afficher / Masquer myTube", true, None);
         let paste_and_play = MenuItem::new("Coller et lire le lien", true, None);
@@ -90,31 +100,44 @@ impl TrayHandle {
 
 pub fn generate_icon_rgba(size: u32) -> (Vec<u8>, u32, u32) {
     let mut data = vec![0_u8; (size * size * 4) as usize];
-    let center = (size as f32 - 1.0) / 2.0;
-    let radius = size as f32 * 0.44;
+    let samples = 4_u32;
+    let inv_samples = 1.0 / (samples * samples) as f32;
 
     for y in 0..size {
         for x in 0..size {
-            let fx = x as f32;
-            let fy = y as f32;
-            let dx = fx - center;
-            let dy = fy - center;
-            let dist = (dx * dx + dy * dy).sqrt();
+            let mut r_acc = 0.0_f32;
+            let mut g_acc = 0.0_f32;
+            let mut b_acc = 0.0_f32;
+            let mut a_acc = 0.0_f32;
+
+            for sy in 0..samples {
+                for sx in 0..samples {
+                    let nx = (x as f32 + (sx as f32 + 0.5) / samples as f32) / size as f32;
+                    let ny = (y as f32 + (sy as f32 + 0.5) / samples as f32) / size as f32;
+                    let dist = ((nx - 0.5).powi(2) + (ny - 0.5).powi(2)).sqrt();
+                    if dist <= 0.45 {
+                        a_acc += 1.0;
+                        if point_in_play_triangle(nx, ny) {
+                            r_acc += 255.0;
+                            g_acc += 255.0;
+                            b_acc += 255.0;
+                        } else {
+                            r_acc += 232.0;
+                            g_acc += 56.0;
+                            b_acc += 52.0;
+                        }
+                    }
+                }
+            }
 
             let idx = ((y * size + x) * 4) as usize;
-            if dist <= radius {
-                let in_play = point_in_play_triangle(fx / size as f32, fy / size as f32);
-                if in_play {
-                    data[idx] = 255;
-                    data[idx + 1] = 255;
-                    data[idx + 2] = 255;
-                    data[idx + 3] = 255;
-                } else {
-                    data[idx] = 232;
-                    data[idx + 1] = 56;
-                    data[idx + 2] = 52;
-                    data[idx + 3] = 255;
-                }
+            let alpha = a_acc * inv_samples;
+            if alpha > 0.0 {
+                let inv_a = 1.0 / a_acc;
+                data[idx] = (r_acc * inv_a).round().clamp(0.0, 255.0) as u8;
+                data[idx + 1] = (g_acc * inv_a).round().clamp(0.0, 255.0) as u8;
+                data[idx + 2] = (b_acc * inv_a).round().clamp(0.0, 255.0) as u8;
+                data[idx + 3] = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
             }
         }
     }
@@ -123,8 +146,8 @@ pub fn generate_icon_rgba(size: u32) -> (Vec<u8>, u32, u32) {
 }
 
 fn point_in_play_triangle(nx: f32, ny: f32) -> bool {
-    let (ax, ay) = (0.40_f32, 0.30_f32);
-    let (bx, by) = (0.40_f32, 0.70_f32);
+    let (ax, ay) = (0.39_f32, 0.29_f32);
+    let (bx, by) = (0.39_f32, 0.71_f32);
     let (cx, cy) = (0.72_f32, 0.50_f32);
 
     let d1 = sign(nx, ny, ax, ay, bx, by);
@@ -145,7 +168,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn generates_expected_rgba_buffer_dimensions() {
+    fn generates_antialiased_rgba_buffer() {
         let (rgba, w, h) = generate_icon_rgba(32);
         assert_eq!(w, 32);
         assert_eq!(h, 32);

@@ -83,12 +83,13 @@ fn main() -> eframe::Result {
             }
 
             let hwnd = extract_windows_hwnd(cc);
-            let media_keys = MediaKeysBridge::init(Arc::clone(&player), hwnd);
+            if let Some(media_keys) = MediaKeysBridge::init(Arc::clone(&player), hwnd) {
+                player.attach_media_keys(media_keys);
+            }
 
             Ok(Box::new(MyTubeApp::new(
                 player,
                 tray,
-                media_keys,
                 window_visible,
                 quitting,
             )))

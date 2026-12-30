@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -34,12 +35,26 @@ pub enum MpvError {
 
 pub type RepaintCallback = Arc<dyn Fn() + Send + Sync>;
 
+pub trait AudioBackend: Send + Sync {
+    fn snapshot(&self) -> PlaybackState;
+    fn drain_events(&self) -> Vec<MpvEvent>;
+    fn load(&self, url: &str) -> Result<(), MpvError>;
+    fn set_pause(&self, paused: bool) -> Result<(), MpvError>;
+    fn toggle_pause(&self) -> Result<(), MpvError>;
+    fn stop(&self) -> Result<(), MpvError>;
+    fn seek(&self, seconds: f64) -> Result<(), MpvError>;
+    fn set_volume(&self, volume: f64) -> Result<(), MpvError>;
+    fn set_mute(&self, muted: bool) -> Result<(), MpvError>;
+    fn shutdown(&self);
+}
+
 pub struct MpvController {
     child: Mutex<Child>,
     writer: Mutex<IpcStream>,
     endpoint: IpcEndpoint,
     state: Arc<Mutex<PlaybackState>>,
     events_rx: Mutex<mpsc::Receiver<MpvEvent>>,
+    shutting_down: Arc<AtomicBool>,
 }
 
 impl MpvController {
@@ -86,6 +101,7 @@ impl MpvController {
         let reader_stream = stream.try_clone()?;
 
         let state = Arc::new(Mutex::new(PlaybackState::default()));
+        let shutting_down = Arc::new(AtomicBool::new(false));
         let (events_tx, events_rx) = mpsc::channel();
 
         let mut writer = stream;
@@ -99,7 +115,13 @@ impl MpvController {
             .flush()
             .map_err(|e| MpvError::WriteFailed(e.to_string()))?;
 
-        spawn_reader_thread(reader_stream, Arc::clone(&state), events_tx, on_change);
+        spawn_reader_thread(
+            reader_stream,
+            Arc::clone(&state),
+            Arc::clone(&shutting_down),
+            events_tx,
+            on_change,
+        );
 
         Ok(Self {
             child: Mutex::new(child),
@@ -107,17 +129,31 @@ impl MpvController {
             endpoint,
             state,
             events_rx: Mutex::new(events_rx),
+            shutting_down,
         })
     }
 
-    pub fn snapshot(&self) -> PlaybackState {
+    fn send_raw(&self, payload: &str) -> Result<(), MpvError> {
+        let mut writer = self
+            .writer
+            .lock()
+            .map_err(|_| MpvError::WriteFailed("IPC writer lock poisoned".to_owned()))?;
+        writer
+            .write_all(payload.as_bytes())
+            .and_then(|()| writer.flush())
+            .map_err(|e| MpvError::WriteFailed(e.to_string()))
+    }
+}
+
+impl AudioBackend for MpvController {
+    fn snapshot(&self) -> PlaybackState {
         self.state
             .lock()
             .map(|guard| guard.clone())
             .unwrap_or_default()
     }
 
-    pub fn drain_events(&self) -> Vec<MpvEvent> {
+    fn drain_events(&self) -> Vec<MpvEvent> {
         let mut drained = Vec::new();
         if let Ok(rx) = self.events_rx.lock() {
             while let Ok(ev) = rx.try_recv() {
@@ -127,35 +163,36 @@ impl MpvController {
         drained
     }
 
-    pub fn load(&self, url: &str) -> Result<(), MpvError> {
+    fn load(&self, url: &str) -> Result<(), MpvError> {
         self.send_raw(&cmd_loadfile(url))
     }
 
-    pub fn set_pause(&self, paused: bool) -> Result<(), MpvError> {
+    fn set_pause(&self, paused: bool) -> Result<(), MpvError> {
         self.send_raw(&cmd_set_pause(paused))
     }
 
-    pub fn toggle_pause(&self) -> Result<(), MpvError> {
+    fn toggle_pause(&self) -> Result<(), MpvError> {
         self.send_raw(&cmd_toggle_pause())
     }
 
-    pub fn stop(&self) -> Result<(), MpvError> {
+    fn stop(&self) -> Result<(), MpvError> {
         self.send_raw(&cmd_stop())
     }
 
-    pub fn seek(&self, seconds: f64) -> Result<(), MpvError> {
+    fn seek(&self, seconds: f64) -> Result<(), MpvError> {
         self.send_raw(&cmd_seek_absolute(seconds))
     }
 
-    pub fn set_volume(&self, volume: f64) -> Result<(), MpvError> {
+    fn set_volume(&self, volume: f64) -> Result<(), MpvError> {
         self.send_raw(&cmd_set_volume(volume))
     }
 
-    pub fn set_mute(&self, muted: bool) -> Result<(), MpvError> {
+    fn set_mute(&self, muted: bool) -> Result<(), MpvError> {
         self.send_raw(&cmd_set_mute(muted))
     }
 
-    pub fn shutdown(&self) {
+    fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
         let _ = self.send_raw(&cmd_quit());
         if let Ok(mut child) = self.child.lock() {
             let deadline = Instant::now() + Duration::from_millis(400);
@@ -169,17 +206,6 @@ impl MpvController {
             let _ = child.wait();
         }
         self.endpoint.cleanup();
-    }
-
-    fn send_raw(&self, payload: &str) -> Result<(), MpvError> {
-        let mut writer = self
-            .writer
-            .lock()
-            .map_err(|_| MpvError::WriteFailed("IPC writer lock poisoned".to_owned()))?;
-        writer
-            .write_all(payload.as_bytes())
-            .and_then(|()| writer.flush())
-            .map_err(|e| MpvError::WriteFailed(e.to_string()))
     }
 }
 
@@ -275,6 +301,7 @@ fn wait_for_ipc(
 fn spawn_reader_thread(
     stream: IpcStream,
     state: Arc<Mutex<PlaybackState>>,
+    shutting_down: Arc<AtomicBool>,
     events_tx: mpsc::Sender<MpvEvent>,
     on_change: Option<RepaintCallback>,
 ) {
@@ -284,10 +311,12 @@ fn spawn_reader_thread(
         loop {
             line.clear();
             match reader.read_line(&mut line) {
-                Ok(0) => {
-                    let _ = events_tx.send(MpvEvent::Disconnected);
-                    if let Some(cb) = &on_change {
-                        cb();
+                Ok(0) | Err(_) => {
+                    if !shutting_down.load(Ordering::SeqCst) {
+                        let _ = events_tx.send(MpvEvent::Disconnected);
+                        if let Some(cb) = &on_change {
+                            cb();
+                        }
                     }
                     break;
                 }
@@ -304,13 +333,6 @@ fn spawn_reader_thread(
                             cb();
                         }
                     }
-                }
-                Err(_) => {
-                    let _ = events_tx.send(MpvEvent::Disconnected);
-                    if let Some(cb) = &on_change {
-                        cb();
-                    }
-                    break;
                 }
             }
         }
