@@ -1,159 +1,213 @@
-use std::io::{self, Read, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
+//! Lancement de mpv et canal de commandes.
+//!
+//! Dans les deux cas, le système arrête mpv si l'application disparaît, même
+//! tuée de force : fermeture de la connexion sous Unix, Job Object sous Windows.
 
-static IPC_COUNTER: AtomicU64 = AtomicU64::new(0);
+pub use platform::{IpcStream, ProcessGuard, launch};
 
-#[cfg(unix)]
-type InnerStream = std::os::unix::net::UnixStream;
+use std::process::Child;
 
-#[cfg(windows)]
-type InnerStream = std::fs::File;
-
-pub struct IpcStream {
-    inner: InnerStream,
+/// Un mpv lancé et joignable. `guard` doit vivre aussi longtemps que lui.
+pub struct Launched {
+    pub child: Child,
+    pub stream: IpcStream,
+    pub guard: ProcessGuard,
 }
 
-impl IpcStream {
-    pub fn try_clone(&self) -> io::Result<Self> {
-        Ok(Self {
-            inner: self.inner.try_clone()?,
+#[cfg(unix)]
+mod platform {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::{Command, Stdio};
+
+    use super::Launched;
+    use crate::playback::BackendError;
+
+    pub type IpcStream = UnixStream;
+
+    /// La connexion suffit : mpv quitte dès qu'elle se ferme.
+    pub struct ProcessGuard;
+
+    /// Passe à mpv, sur son entrée standard, une extrémité d'une connexion privée.
+    pub fn launch(mut command: Command) -> Result<Launched, BackendError> {
+        let (stream, mpv_end) = UnixStream::pair()?;
+        let child = command
+            .arg("--input-ipc-client=fd://0")
+            .stdin(Stdio::from(OwnedFd::from(mpv_end)))
+            .spawn()?;
+        // `command` garde une copie de `mpv_end` : sa destruction en sortie de
+        // fonction permet de détecter l'arrêt de mpv.
+        Ok(Launched {
+            child,
+            stream,
+            guard: ProcessGuard,
         })
     }
 }
 
-#[cfg(unix)]
-impl Read for IpcStream {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.inner.read(buf)
-    }
-}
-
-/// Windows sérialise les E/S d'un pipe ouvert en mode synchrone : une lecture
-/// bloquée empêcherait toute écriture, donc toute commande. On ne lit que
-/// lorsque des octets sont déjà disponibles.
 #[cfg(windows)]
-impl Read for IpcStream {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
+mod platform {
+    use std::fs::{File, OpenOptions};
+    use std::io::{self, Read, Write};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+    use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+
+    use super::Launched;
+    use crate::playback::BackendError;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
+
+    static PIPE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    pub struct IpcStream(File);
+
+    impl IpcStream {
+        pub fn try_clone(&self) -> io::Result<Self> {
+            self.0.try_clone().map(Self)
         }
-        loop {
-            let available = pipe::bytes_available(&self.inner)?;
-            if available > 0 {
-                let len = buf.len().min(available);
-                return self.inner.read(&mut buf[..len]);
+
+        fn bytes_available(&self) -> io::Result<usize> {
+            let mut available = 0_u32;
+            // SAFETY: le handle reste valide pendant l'appel grâce à `self`, et
+            // les pointeurs nuls sont autorisés pour les sorties inutilisées.
+            let ok = unsafe {
+                PeekNamedPipe(
+                    self.0.as_raw_handle(),
+                    null_mut(),
+                    0,
+                    null_mut(),
+                    &mut available,
+                    null_mut(),
+                )
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
             }
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            Ok(available as usize)
         }
     }
-}
 
-#[cfg(windows)]
-mod pipe {
-    use std::ffi::c_void;
-    use std::fs::File;
-    use std::io;
-    use std::os::windows::io::AsRawHandle;
-    use std::ptr::null_mut;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn PeekNamedPipe(
-            pipe: *mut c_void,
-            buffer: *mut c_void,
-            buffer_size: u32,
-            bytes_read: *mut u32,
-            total_bytes_available: *mut u32,
-            bytes_left_this_message: *mut u32,
-        ) -> i32;
+    /// Windows sérialise les E/S d'un pipe ouvert en mode synchrone : une lecture
+    /// bloquée empêcherait toute écriture, donc toute commande. On ne lit que
+    /// lorsque des octets sont déjà disponibles.
+    impl Read for IpcStream {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            loop {
+                let available = self.bytes_available()?;
+                if available > 0 {
+                    let len = buf.len().min(available);
+                    return self.0.read(&mut buf[..len]);
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+        }
     }
 
-    pub fn bytes_available(pipe: &File) -> io::Result<usize> {
-        let mut available = 0_u32;
-        // SAFETY: le handle reste valide pendant l'appel grâce à `pipe`, et les
-        // pointeurs nuls sont autorisés pour les sorties inutilisées.
-        let ok = unsafe {
-            PeekNamedPipe(
-                pipe.as_raw_handle(),
-                null_mut(),
-                0,
-                null_mut(),
-                &mut available,
-                null_mut(),
-            )
+    impl Write for IpcStream {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.flush()
+        }
+    }
+
+    /// Job Object dont le seul handle nous appartient : Windows le ferme avec
+    /// notre processus, ce qui termine mpv et ses éventuels yt-dlp.
+    pub struct ProcessGuard {
+        _job: Option<OwnedHandle>,
+    }
+
+    impl ProcessGuard {
+        fn attach(child: &Child) -> Self {
+            let job = kill_on_close_job(child)
+                .inspect_err(|err| log::warn!("mpv pourrait survivre à un arrêt forcé : {err}"))
+                .ok();
+            Self { _job: job }
+        }
+    }
+
+    fn kill_on_close_job(child: &Child) -> io::Result<OwnedHandle> {
+        // SAFETY: attributs et nom nuls sont autorisés ; un handle non nul nous
+        // appartient et n'est confié qu'à `OwnedHandle`.
+        let job = unsafe {
+            let handle = CreateJobObjectW(null(), null());
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            OwnedHandle::from_raw_handle(handle)
         };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(available as usize)
-    }
-}
 
-impl Write for IpcStream {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.inner.write(buf)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
-}
-
-#[cfg(unix)]
-pub struct IpcEndpoint {
-    path: std::path::PathBuf,
-}
-
-#[cfg(unix)]
-impl IpcEndpoint {
-    pub fn unique() -> Self {
-        let pid = std::process::id();
-        let seq = IPC_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("mytube-mpv-{pid}-{seq}.sock"));
-        let _ = std::fs::remove_file(&path);
-        Self { path }
-    }
-
-    pub fn mpv_arg(&self) -> String {
-        self.path.to_string_lossy().into_owned()
-    }
-
-    pub fn connect(&self) -> io::Result<IpcStream> {
-        let inner = std::os::unix::net::UnixStream::connect(&self.path)?;
-        Ok(IpcStream { inner })
-    }
-
-    pub fn cleanup(&self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
-#[cfg(windows)]
-pub struct IpcEndpoint {
-    pipe_name: String,
-}
-
-#[cfg(windows)]
-impl IpcEndpoint {
-    pub fn unique() -> Self {
-        let pid = std::process::id();
-        let seq = IPC_COUNTER.fetch_add(1, Ordering::Relaxed);
-        Self {
-            pipe_name: format!(r"\\.\pipe\mytube-mpv-{pid}-{seq}"),
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: les deux handles sont valides et `info` a le type et la taille
+        // attendus pour `JobObjectExtendedLimitInformation`.
+        let ok = unsafe {
+            SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                size_of_val(&info) as u32,
+            ) != 0
+                && AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) != 0
+        };
+        if ok {
+            Ok(job)
+        } else {
+            Err(io::Error::last_os_error())
         }
     }
 
-    pub fn mpv_arg(&self) -> String {
-        self.pipe_name.clone()
+    pub fn launch(mut command: Command) -> Result<Launched, BackendError> {
+        let pipe_name = format!(
+            r"\\.\pipe\mytube-mpv-{}-{}",
+            std::process::id(),
+            PIPE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let mut child = command
+            .arg(format!("--input-ipc-server={pipe_name}"))
+            .stdin(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()?;
+        let guard = ProcessGuard::attach(&child);
+        let stream = connect(&pipe_name, &mut child)?;
+        Ok(Launched {
+            child,
+            stream,
+            guard,
+        })
     }
 
-    pub fn connect(&self) -> io::Result<IpcStream> {
-        let inner = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&self.pipe_name)?;
-        Ok(IpcStream { inner })
+    fn connect(pipe_name: &str, child: &mut Child) -> Result<IpcStream, BackendError> {
+        let deadline = Instant::now() + CONNECT_TIMEOUT;
+        while Instant::now() < deadline {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return Err(BackendError::ExitedEarly);
+            }
+            if let Ok(file) = OpenOptions::new().read(true).write(true).open(pipe_name) {
+                return Ok(IpcStream(file));
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        Err(BackendError::ConnectTimeout)
     }
-
-    pub fn cleanup(&self) {}
 }

@@ -14,7 +14,7 @@ use crate::playback::{
     AudioBackend, BackendError, BackendEvent, DEFAULT_VOLUME, PlaybackState, RepaintCallback,
 };
 
-use self::ipc::{IpcEndpoint, IpcStream};
+use self::ipc::{IpcStream, Launched, ProcessGuard};
 use self::protocol::{
     MpvMessage, OBSERVED_PROPERTIES, StateTracker, cmd_loadfile, cmd_observe_property,
     cmd_playlist_next, cmd_playlist_previous, cmd_quit, cmd_request_logs, cmd_seek_absolute,
@@ -25,7 +25,7 @@ use self::protocol::{
 pub struct MpvController {
     child: Mutex<Child>,
     writer: Mutex<IpcStream>,
-    endpoint: IpcEndpoint,
+    _guard: ProcessGuard,
     tracker: Arc<Mutex<StateTracker>>,
     events_rx: Mutex<mpsc::Receiver<BackendEvent>>,
     shutting_down: Arc<AtomicBool>,
@@ -42,7 +42,6 @@ impl MpvController {
     ) -> Result<Self, BackendError> {
         let mpv_bin = find_executable("mpv").ok_or(BackendError::NotFound)?;
         let ytdlp_bin = find_executable("yt-dlp");
-        let endpoint = IpcEndpoint::unique();
 
         let mut command = Command::new(&mpv_bin);
         command
@@ -54,9 +53,7 @@ impl MpvController {
             .arg("--ytdl=yes")
             .arg("--ytdl-format=bestaudio/best")
             .arg(format!("--volume={DEFAULT_VOLUME}"))
-            .arg(format!("--input-ipc-server={}", endpoint.mpv_arg()))
             .args(extra_args)
-            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 
@@ -71,15 +68,11 @@ impl MpvController {
             command.env("PATH", augmented_path);
         }
 
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-
-        let mut child = command.spawn()?;
-        let stream = wait_for_ipc(&endpoint, &mut child, Duration::from_secs(4))?;
+        let Launched {
+            mut child,
+            stream,
+            guard,
+        } = ipc::launch(command)?;
         let reader_stream = stream.try_clone()?;
 
         let tracker = Arc::new(Mutex::new(StateTracker::default()));
@@ -94,7 +87,6 @@ impl MpvController {
         if let Err(err) = writer.write_all(setup.as_bytes()) {
             let _ = child.kill();
             let _ = child.wait();
-            endpoint.cleanup();
             return Err(BackendError::WriteFailed(err.to_string()));
         }
 
@@ -109,11 +101,15 @@ impl MpvController {
         Ok(Self {
             child: Mutex::new(child),
             writer: Mutex::new(writer),
-            endpoint,
+            _guard: guard,
             tracker,
             events_rx: Mutex::new(events_rx),
             shutting_down,
         })
+    }
+
+    pub fn process_id(&self) -> Option<u32> {
+        self.child.lock().ok().map(|child| child.id())
     }
 
     fn send_raw(&self, payload: &str) -> Result<(), BackendError> {
@@ -200,7 +196,6 @@ impl AudioBackend for MpvController {
             let _ = child.kill();
             let _ = child.wait();
         }
-        self.endpoint.cleanup();
     }
 }
 
@@ -269,28 +264,6 @@ fn augmented_path_env() -> Option<OsString> {
         }
     }
     std::env::join_paths(dirs).ok()
-}
-
-fn wait_for_ipc(
-    endpoint: &IpcEndpoint,
-    child: &mut Child,
-    timeout: Duration,
-) -> Result<IpcStream, BackendError> {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if matches!(child.try_wait(), Ok(Some(_))) {
-            endpoint.cleanup();
-            return Err(BackendError::ExitedEarly);
-        }
-        if let Ok(stream) = endpoint.connect() {
-            return Ok(stream);
-        }
-        thread::sleep(Duration::from_millis(40));
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    endpoint.cleanup();
-    Err(BackendError::ConnectTimeout)
 }
 
 fn spawn_reader_thread(
