@@ -1,8 +1,14 @@
+pub mod clipboard;
+pub mod engine;
 pub mod favorites;
+pub mod logging;
 pub mod media_keys;
 pub mod mpv;
+pub mod playback;
 pub mod player;
 pub mod queue;
+pub mod session;
+pub mod storage;
 pub mod theme;
 pub mod tray;
 pub mod ui;

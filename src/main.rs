@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui;
 use mytube::media_keys::MediaKeysBridge;
-use mytube::mpv::RepaintCallback;
+use mytube::playback::RepaintCallback;
 use mytube::player::PlayerService;
 use mytube::tray::{TrayAction, TrayHandle, generate_icon_rgba};
 use mytube::ui::MyTubeApp;
@@ -13,6 +13,8 @@ use mytube::window_ctrl;
 use tray_icon::menu::MenuEvent;
 
 fn main() -> eframe::Result {
+    mytube::logging::init();
+
     let (rgba, width, height) = generate_icon_rgba(64);
     let app_icon = egui::IconData {
         rgba,
@@ -45,7 +47,9 @@ fn main() -> eframe::Result {
             let window_visible = Arc::new(AtomicBool::new(true));
             let quitting = Arc::new(AtomicBool::new(false));
 
-            let tray = TrayHandle::create().ok();
+            let tray = TrayHandle::create()
+                .inspect_err(|err| log::error!("{err}"))
+                .ok();
             if let Some(tray_handle) = &tray {
                 let ids = tray_handle.ids.clone();
                 let player_for_menu = Arc::clone(&player);
@@ -62,7 +66,7 @@ fn main() -> eframe::Result {
                             window_ctrl::toggle_window(&ctx_for_menu, &visible_for_menu);
                         }
                         TrayAction::PasteAndPlay => {
-                            let _ = player_for_menu.paste_and_play();
+                            player_for_menu.paste_and_play();
                         }
                         TrayAction::PlayPause => {
                             player_for_menu.toggle_pause();

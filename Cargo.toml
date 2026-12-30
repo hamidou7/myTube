@@ -7,6 +7,7 @@ description = "Background YouTube audio radio player for macOS and Windows"
 [dependencies]
 arboard = "3.7"
 eframe = "0.38"
+log = { version = "0.4", features = ["std"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 souvlaki = "0.8"

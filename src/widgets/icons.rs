@@ -278,7 +278,8 @@ fn draw_star(painter: &egui::Painter, center: Pos2, outer_r: f32, color: Color32
             painter.add(PathShape::convex_polygon(
                 vec![center, prev_inner, outer, next_inner],
                 color,
-                Stroke::NONE,
+                // Recouvre les jointures entre branches, sinon visibles.
+                Stroke::new(0.8, color),
             ));
         }
     } else {

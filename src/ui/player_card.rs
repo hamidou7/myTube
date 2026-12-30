@@ -1,11 +1,11 @@
-use eframe::egui::{self, Align, Layout, RichText, Sense, Vec2};
+use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Vec2};
 
-use crate::mpv::protocol::{PlaybackStatus, format_time};
+use crate::playback::{PlaybackState, PlaybackStatus, format_time};
 use crate::player::{PlayerService, UiSnapshot};
 use crate::theme::ThemePalette;
-use crate::widgets::{IconKind, icon_button, primary_play_button, slim_slider};
+use crate::widgets::{IconButton, IconKind, SliderSpec, primary_play_button, slim_slider};
 
-use super::card_frame;
+use super::{card_frame, centered_row};
 
 pub fn render_now_playing(
     ui: &mut egui::Ui,
@@ -37,7 +37,7 @@ fn render_title_row(
     title: &str,
     p: &ThemePalette,
 ) {
-    ui.horizontal(|ui| {
+    centered_row(ui, 28.0, |ui| {
         let star_space = if snapshot.current_index.is_some() {
             32.0
         } else {
@@ -64,13 +64,11 @@ fn render_title_row(
 
         if snapshot.current_index.is_some() {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (kind, color) = if snapshot.current_is_favorite {
-                    (IconKind::StarFilled, p.gold)
-                } else {
-                    (IconKind::StarOutline, p.text_muted)
-                };
-                if icon_button(ui, 28.0, kind, color, false, true, p)
-                    .on_hover_text("Ajouter / retirer des favoris")
+                let (kind, color, label) = favorite_icon(snapshot.current_is_favorite, p);
+                if IconButton::new(kind, label)
+                    .size(28.0)
+                    .color(color)
+                    .show(ui, p)
                     .clicked()
                 {
                     player.toggle_favorite_current();
@@ -83,16 +81,23 @@ fn render_title_row(
 fn render_progress_row(
     ui: &mut egui::Ui,
     player: &PlayerService,
-    pb: &crate::mpv::protocol::PlaybackState,
+    pb: &PlaybackState,
     seeking_value: &mut Option<f64>,
     p: &ThemePalette,
 ) {
-    if pb.is_live() {
+    if pb.status == PlaybackStatus::Loading {
+        ui.label(RichText::new("Chargement…").size(12.0).color(p.text_muted));
+    } else if pb.is_live() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
             ui.painter().circle_filled(dot_r.center(), 3.2, p.accent);
-            ui.label(RichText::new("DIRECT").size(10.5).strong().color(p.accent));
+            ui.label(
+                RichText::new("DIRECT")
+                    .size(10.5)
+                    .strong()
+                    .color(p.accent_text),
+            );
             ui.label(
                 RichText::new(format_time(pb.position_secs))
                     .size(11.0)
@@ -105,12 +110,14 @@ fn render_progress_row(
         let pos = seeking_value.unwrap_or(pb.position_secs).min(duration);
         let slider = slim_slider(
             ui,
-            pos,
-            0.0,
-            duration,
-            ui.available_width(),
-            p.accent,
-            p.track_bg,
+            &SliderSpec {
+                label: "Position dans la piste",
+                value: pos,
+                max: duration,
+                step: 10.0,
+                width: ui.available_width(),
+            },
+            p,
         );
         if slider.dragging {
             *seeking_value = Some(slider.value);
@@ -157,75 +164,46 @@ fn render_transport_row(
     );
     let is_loading = pb.status == PlaybackStatus::Loading;
 
-    ui.horizontal(|ui| {
+    centered_row(ui, 42.0, |ui| {
         let controls_w = 30.0 * 4.0 + 42.0 + 12.0 * 4.0;
         let left_pad = ((ui.available_width() - controls_w) * 0.5).max(0.0);
         ui.add_space(left_pad);
         ui.spacing_mut().item_spacing.x = 12.0;
 
-        if icon_button(
-            ui,
-            30.0,
-            IconKind::Repeat,
-            p.text_secondary,
-            snapshot.repeat_one,
-            true,
-            p,
-        )
-        .on_hover_text("Répéter la piste en boucle")
-        .clicked()
+        if IconButton::new(IconKind::Repeat, "Répéter la piste en boucle")
+            .active(snapshot.repeat_one)
+            .show(ui, p)
+            .clicked()
         {
             player.set_repeat_one(!snapshot.repeat_one);
         }
 
-        if icon_button(
-            ui,
-            30.0,
-            IconKind::Previous,
-            p.text_primary,
-            false,
-            snapshot.has_previous,
-            p,
-        )
-        .on_hover_text("Piste précédente")
-        .clicked()
+        if IconButton::new(IconKind::Previous, "Piste précédente")
+            .color(p.text_primary)
+            .enabled(snapshot.has_previous)
+            .show(ui, p)
+            .clicked()
         {
             player.previous();
         }
 
-        if primary_play_button(ui, is_playing, is_loading, p)
-            .on_hover_text(if is_playing { "Pause" } else { "Lecture" })
-            .clicked()
-        {
+        if primary_play_button(ui, is_playing, is_loading, p).clicked() {
             player.toggle_pause();
         }
 
-        if icon_button(
-            ui,
-            30.0,
-            IconKind::Next,
-            p.text_primary,
-            false,
-            snapshot.has_next,
-            p,
-        )
-        .on_hover_text("Piste suivante")
-        .clicked()
+        if IconButton::new(IconKind::Next, "Piste suivante")
+            .color(p.text_primary)
+            .enabled(snapshot.has_next)
+            .show(ui, p)
+            .clicked()
         {
             player.next();
         }
 
-        if icon_button(
-            ui,
-            30.0,
-            IconKind::Stop,
-            p.text_secondary,
-            false,
-            !pb.idle,
-            p,
-        )
-        .on_hover_text("Arrêter la lecture")
-        .clicked()
+        if IconButton::new(IconKind::Stop, "Arrêter la lecture")
+            .enabled(!pb.idle || is_loading)
+            .show(ui, p)
+            .clicked()
         {
             player.stop();
         }
@@ -235,42 +213,49 @@ fn render_transport_row(
 fn render_volume_row(
     ui: &mut egui::Ui,
     player: &PlayerService,
-    pb: &crate::mpv::protocol::PlaybackState,
+    pb: &PlaybackState,
     p: &ThemePalette,
 ) {
-    ui.horizontal(|ui| {
+    centered_row(ui, 26.0, |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let vol_icon = if pb.muted || pb.volume <= 0.5 {
             IconKind::Muted
         } else {
             IconKind::Volume
         };
-        if icon_button(ui, 26.0, vol_icon, p.text_secondary, pb.muted, true, p)
-            .on_hover_text(if pb.muted {
-                "Réactiver le son"
-            } else {
-                "Couper le son"
-            })
+        let mute_label = if pb.muted {
+            "Réactiver le son"
+        } else {
+            "Couper le son"
+        };
+        if IconButton::new(vol_icon, mute_label)
+            .size(26.0)
+            .active(pb.muted)
+            .show(ui, p)
             .clicked()
         {
             player.toggle_mute();
         }
 
-        let slider_w = (ui.available_width() - 40.0).max(80.0);
-        let vol_slider = slim_slider(
+        let slider = slim_slider(
             ui,
-            if pb.muted { 0.0 } else { pb.volume },
-            0.0,
-            100.0,
-            slider_w,
-            p.accent,
-            p.track_bg,
+            &SliderSpec {
+                label: "Volume",
+                value: if pb.muted { 0.0 } else { pb.volume },
+                max: 100.0,
+                step: 5.0,
+                width: (ui.available_width() - 40.0).max(80.0),
+            },
+            p,
         );
-        if vol_slider.dragging || vol_slider.committed {
-            if pb.muted && vol_slider.value > 0.0 {
+        if slider.dragging || slider.committed {
+            if pb.muted && slider.value > 0.0 {
                 player.toggle_mute();
             }
-            player.set_volume(vol_slider.value);
+            player.set_volume(slider.value);
+        }
+        if slider.committed {
+            player.save_session();
         }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -299,4 +284,12 @@ pub fn current_display_title(snapshot: &UiSnapshot) -> String {
         return item.title.clone();
     }
     "Prêt à écouter".to_owned()
+}
+
+pub fn favorite_icon(is_favorite: bool, p: &ThemePalette) -> (IconKind, Color32, &'static str) {
+    if is_favorite {
+        (IconKind::StarFilled, p.gold, "Retirer des favoris")
+    } else {
+        (IconKind::StarOutline, p.text_muted, "Ajouter aux favoris")
+    }
 }
