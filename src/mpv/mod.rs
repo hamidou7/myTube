@@ -10,56 +10,37 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use thiserror::Error;
+use crate::playback::{
+    AudioBackend, BackendError, BackendEvent, DEFAULT_VOLUME, PlaybackState, RepaintCallback,
+};
 
 use self::ipc::{IpcEndpoint, IpcStream};
 use self::protocol::{
-    MpvEvent, OBSERVED_PROPERTIES, PlaybackState, apply_mpv_message, cmd_loadfile,
-    cmd_observe_property, cmd_quit, cmd_seek_absolute, cmd_set_mute, cmd_set_pause, cmd_set_volume,
-    cmd_stop, cmd_toggle_pause, parse_mpv_line,
+    MpvMessage, OBSERVED_PROPERTIES, StateTracker, cmd_loadfile, cmd_observe_property,
+    cmd_playlist_next, cmd_playlist_previous, cmd_quit, cmd_request_logs, cmd_seek_absolute,
+    cmd_set_mute, cmd_set_pause, cmd_set_repeat, cmd_set_volume, cmd_stop, cmd_toggle_pause,
+    parse_mpv_line,
 };
-
-#[derive(Debug, Error)]
-pub enum MpvError {
-    #[error("mpv executable was not found in PATH")]
-    MpvNotFound,
-    #[error("failed to launch mpv: {0}")]
-    SpawnFailed(#[from] std::io::Error),
-    #[error("mpv exited immediately before IPC became ready")]
-    ExitedEarly,
-    #[error("timed out waiting for mpv IPC connection")]
-    IpcTimeout,
-    #[error("failed to write command to mpv IPC: {0}")]
-    WriteFailed(String),
-}
-
-pub type RepaintCallback = Arc<dyn Fn() + Send + Sync>;
-
-pub trait AudioBackend: Send + Sync {
-    fn snapshot(&self) -> PlaybackState;
-    fn drain_events(&self) -> Vec<MpvEvent>;
-    fn load(&self, url: &str) -> Result<(), MpvError>;
-    fn set_pause(&self, paused: bool) -> Result<(), MpvError>;
-    fn toggle_pause(&self) -> Result<(), MpvError>;
-    fn stop(&self) -> Result<(), MpvError>;
-    fn seek(&self, seconds: f64) -> Result<(), MpvError>;
-    fn set_volume(&self, volume: f64) -> Result<(), MpvError>;
-    fn set_mute(&self, muted: bool) -> Result<(), MpvError>;
-    fn shutdown(&self);
-}
 
 pub struct MpvController {
     child: Mutex<Child>,
     writer: Mutex<IpcStream>,
     endpoint: IpcEndpoint,
-    state: Arc<Mutex<PlaybackState>>,
-    events_rx: Mutex<mpsc::Receiver<MpvEvent>>,
+    tracker: Arc<Mutex<StateTracker>>,
+    events_rx: Mutex<mpsc::Receiver<BackendEvent>>,
     shutting_down: Arc<AtomicBool>,
 }
 
 impl MpvController {
-    pub fn start(on_change: Option<RepaintCallback>) -> Result<Self, MpvError> {
-        let mpv_bin = find_executable("mpv").ok_or(MpvError::MpvNotFound)?;
+    pub fn start(on_change: Option<RepaintCallback>) -> Result<Self, BackendError> {
+        Self::start_with_args(on_change, &[])
+    }
+
+    pub fn start_with_args(
+        on_change: Option<RepaintCallback>,
+        extra_args: &[&str],
+    ) -> Result<Self, BackendError> {
+        let mpv_bin = find_executable("mpv").ok_or(BackendError::NotFound)?;
         let ytdlp_bin = find_executable("yt-dlp");
         let endpoint = IpcEndpoint::unique();
 
@@ -72,8 +53,9 @@ impl MpvController {
             .arg("--keep-open=no")
             .arg("--ytdl=yes")
             .arg("--ytdl-format=bestaudio/best")
-            .arg("--volume=80")
+            .arg(format!("--volume={DEFAULT_VOLUME}"))
             .arg(format!("--input-ipc-server={}", endpoint.mpv_arg()))
+            .args(extra_args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -100,24 +82,25 @@ impl MpvController {
         let stream = wait_for_ipc(&endpoint, &mut child, Duration::from_secs(4))?;
         let reader_stream = stream.try_clone()?;
 
-        let state = Arc::new(Mutex::new(PlaybackState::default()));
+        let tracker = Arc::new(Mutex::new(StateTracker::default()));
         let shutting_down = Arc::new(AtomicBool::new(false));
         let (events_tx, events_rx) = mpsc::channel();
 
         let mut writer = stream;
+        let mut setup = cmd_request_logs();
         for &(id, name) in OBSERVED_PROPERTIES {
-            let cmd = cmd_observe_property(id, name);
-            writer
-                .write_all(cmd.as_bytes())
-                .map_err(|e| MpvError::WriteFailed(e.to_string()))?;
+            setup.push_str(&cmd_observe_property(id, name));
         }
-        writer
-            .flush()
-            .map_err(|e| MpvError::WriteFailed(e.to_string()))?;
+        if let Err(err) = writer.write_all(setup.as_bytes()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            endpoint.cleanup();
+            return Err(BackendError::WriteFailed(err.to_string()));
+        }
 
         spawn_reader_thread(
             reader_stream,
-            Arc::clone(&state),
+            Arc::clone(&tracker),
             Arc::clone(&shutting_down),
             events_tx,
             on_change,
@@ -127,33 +110,33 @@ impl MpvController {
             child: Mutex::new(child),
             writer: Mutex::new(writer),
             endpoint,
-            state,
+            tracker,
             events_rx: Mutex::new(events_rx),
             shutting_down,
         })
     }
 
-    fn send_raw(&self, payload: &str) -> Result<(), MpvError> {
+    fn send_raw(&self, payload: &str) -> Result<(), BackendError> {
         let mut writer = self
             .writer
             .lock()
-            .map_err(|_| MpvError::WriteFailed("IPC writer lock poisoned".to_owned()))?;
+            .map_err(|_| BackendError::WriteFailed("IPC writer lock poisoned".to_owned()))?;
         writer
             .write_all(payload.as_bytes())
             .and_then(|()| writer.flush())
-            .map_err(|e| MpvError::WriteFailed(e.to_string()))
+            .map_err(|e| BackendError::WriteFailed(e.to_string()))
     }
 }
 
 impl AudioBackend for MpvController {
     fn snapshot(&self) -> PlaybackState {
-        self.state
+        self.tracker
             .lock()
-            .map(|guard| guard.clone())
+            .map(|guard| guard.state.clone())
             .unwrap_or_default()
     }
 
-    fn drain_events(&self) -> Vec<MpvEvent> {
+    fn drain_events(&self) -> Vec<BackendEvent> {
         let mut drained = Vec::new();
         if let Ok(rx) = self.events_rx.lock() {
             while let Ok(ev) = rx.try_recv() {
@@ -163,32 +146,44 @@ impl AudioBackend for MpvController {
         drained
     }
 
-    fn load(&self, url: &str) -> Result<(), MpvError> {
+    fn load(&self, url: &str) -> Result<(), BackendError> {
         self.send_raw(&cmd_loadfile(url))
     }
 
-    fn set_pause(&self, paused: bool) -> Result<(), MpvError> {
+    fn set_pause(&self, paused: bool) -> Result<(), BackendError> {
         self.send_raw(&cmd_set_pause(paused))
     }
 
-    fn toggle_pause(&self) -> Result<(), MpvError> {
+    fn toggle_pause(&self) -> Result<(), BackendError> {
         self.send_raw(&cmd_toggle_pause())
     }
 
-    fn stop(&self) -> Result<(), MpvError> {
+    fn stop(&self) -> Result<(), BackendError> {
         self.send_raw(&cmd_stop())
     }
 
-    fn seek(&self, seconds: f64) -> Result<(), MpvError> {
+    fn seek(&self, seconds: f64) -> Result<(), BackendError> {
         self.send_raw(&cmd_seek_absolute(seconds))
     }
 
-    fn set_volume(&self, volume: f64) -> Result<(), MpvError> {
+    fn set_volume(&self, volume: f64) -> Result<(), BackendError> {
         self.send_raw(&cmd_set_volume(volume))
     }
 
-    fn set_mute(&self, muted: bool) -> Result<(), MpvError> {
+    fn set_mute(&self, muted: bool) -> Result<(), BackendError> {
         self.send_raw(&cmd_set_mute(muted))
+    }
+
+    fn set_repeat(&self, repeat: bool) -> Result<(), BackendError> {
+        self.send_raw(&cmd_set_repeat(repeat))
+    }
+
+    fn playlist_next(&self) -> Result<(), BackendError> {
+        self.send_raw(&cmd_playlist_next())
+    }
+
+    fn playlist_previous(&self) -> Result<(), BackendError> {
+        self.send_raw(&cmd_playlist_previous())
     }
 
     fn shutdown(&self) {
@@ -280,12 +275,12 @@ fn wait_for_ipc(
     endpoint: &IpcEndpoint,
     child: &mut Child,
     timeout: Duration,
-) -> Result<IpcStream, MpvError> {
+) -> Result<IpcStream, BackendError> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if matches!(child.try_wait(), Ok(Some(_))) {
             endpoint.cleanup();
-            return Err(MpvError::ExitedEarly);
+            return Err(BackendError::ExitedEarly);
         }
         if let Ok(stream) = endpoint.connect() {
             return Ok(stream);
@@ -295,14 +290,14 @@ fn wait_for_ipc(
     let _ = child.kill();
     let _ = child.wait();
     endpoint.cleanup();
-    Err(MpvError::IpcTimeout)
+    Err(BackendError::ConnectTimeout)
 }
 
 fn spawn_reader_thread(
     stream: IpcStream,
-    state: Arc<Mutex<PlaybackState>>,
+    tracker: Arc<Mutex<StateTracker>>,
     shutting_down: Arc<AtomicBool>,
-    events_tx: mpsc::Sender<MpvEvent>,
+    events_tx: mpsc::Sender<BackendEvent>,
     on_change: Option<RepaintCallback>,
 ) {
     thread::spawn(move || {
@@ -313,7 +308,7 @@ fn spawn_reader_thread(
             match reader.read_line(&mut line) {
                 Ok(0) | Err(_) => {
                     if !shutting_down.load(Ordering::SeqCst) {
-                        let _ = events_tx.send(MpvEvent::Disconnected);
+                        let _ = events_tx.send(BackendEvent::Disconnected);
                         if let Some(cb) = &on_change {
                             cb();
                         }
@@ -321,20 +316,68 @@ fn spawn_reader_thread(
                     break;
                 }
                 Ok(_) => {
-                    if let Some(msg) = parse_mpv_line(&line) {
-                        let maybe_event = state
-                            .lock()
-                            .ok()
-                            .and_then(|mut s| apply_mpv_message(&mut s, msg));
-                        if let Some(ev) = maybe_event {
-                            let _ = events_tx.send(ev);
-                        }
-                        if let Some(cb) = &on_change {
-                            cb();
-                        }
+                    let Some(msg) = parse_mpv_line(&line) else {
+                        continue;
+                    };
+                    if let MpvMessage::Log {
+                        prefix,
+                        level,
+                        text,
+                    } = &msg
+                    {
+                        log::warn!("mpv {level} [{prefix}] {text}");
+                    }
+
+                    let Ok(mut guard) = tracker.lock() else {
+                        break;
+                    };
+                    let before = guard.state.clone();
+                    let event = guard.apply(msg);
+                    let changed = is_visible_change(&before, &guard.state);
+                    drop(guard);
+
+                    let notify = changed || event.is_some();
+                    if let Some(ev) = event {
+                        let _ = events_tx.send(ev);
+                    }
+                    if notify && let Some(cb) = &on_change {
+                        cb();
                     }
                 }
             }
         }
     });
+}
+
+/// mpv publie `time-pos` une dizaine de fois par seconde ; l'affichage n'a
+/// besoin d'être réveillé que lorsque la seconde affichée change.
+fn is_visible_change(before: &PlaybackState, after: &PlaybackState) -> bool {
+    if before.position_secs.floor() != after.position_secs.floor() {
+        return true;
+    }
+    let same_position = PlaybackState {
+        position_secs: after.position_secs,
+        ..before.clone()
+    };
+    same_position != *after
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sub_second_progress_does_not_wake_the_ui() {
+        let at = |position_secs| PlaybackState {
+            position_secs,
+            ..Default::default()
+        };
+        assert!(!is_visible_change(&at(1.1), &at(1.9)));
+        assert!(is_visible_change(&at(1.9), &at(2.0)));
+        let muted = PlaybackState {
+            muted: true,
+            ..at(1.1)
+        };
+        assert!(is_visible_change(&at(1.1), &muted));
+    }
 }

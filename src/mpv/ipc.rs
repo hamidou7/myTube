@@ -21,9 +21,71 @@ impl IpcStream {
     }
 }
 
+#[cfg(unix)]
 impl Read for IpcStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.inner.read(buf)
+    }
+}
+
+/// Windows sérialise les E/S d'un pipe ouvert en mode synchrone : une lecture
+/// bloquée empêcherait toute écriture, donc toute commande. On ne lit que
+/// lorsque des octets sont déjà disponibles.
+#[cfg(windows)]
+impl Read for IpcStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            let available = pipe::bytes_available(&self.inner)?;
+            if available > 0 {
+                let len = buf.len().min(available);
+                return self.inner.read(&mut buf[..len]);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+    }
+}
+
+#[cfg(windows)]
+mod pipe {
+    use std::ffi::c_void;
+    use std::fs::File;
+    use std::io;
+    use std::os::windows::io::AsRawHandle;
+    use std::ptr::null_mut;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn PeekNamedPipe(
+            pipe: *mut c_void,
+            buffer: *mut c_void,
+            buffer_size: u32,
+            bytes_read: *mut u32,
+            total_bytes_available: *mut u32,
+            bytes_left_this_message: *mut u32,
+        ) -> i32;
+    }
+
+    pub fn bytes_available(pipe: &File) -> io::Result<usize> {
+        let mut available = 0_u32;
+        // SAFETY: le handle reste valide pendant l'appel grâce à `pipe`, et les
+        // pointeurs nuls sont autorisés pour les sorties inutilisées.
+        let ok = unsafe {
+            PeekNamedPipe(
+                pipe.as_raw_handle(),
+                null_mut(),
+                0,
+                null_mut(),
+                &mut available,
+                null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(available as usize)
     }
 }
 

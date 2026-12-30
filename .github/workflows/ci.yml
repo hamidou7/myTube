@@ -33,14 +33,31 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Run unit and service tests
-        run: cargo test --lib --test player_service_tests
+      - name: Install mpv and yt-dlp (macOS)
+        if: runner.os == 'macOS'
+        run: brew install mpv yt-dlp
+
+      - name: Install mpv and yt-dlp (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-RestMethod get.scoop.sh -OutFile install-scoop.ps1
+          ./install-scoop.ps1 -RunAsAdmin
+          Remove-Item install-scoop.ps1
+          $env:PATH = "$HOME\scoop\shims;$env:PATH"
+          scoop bucket add extras
+          scoop install extras/mpv main/yt-dlp
+          "$HOME\scoop\shims" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Run tests, including real mpv IPC
+        timeout-minutes: 15
+        run: cargo test --locked
 
       - name: Run clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Build release binary
-        run: cargo build --release
+        run: cargo build --release --locked
 
   security-audit:
     name: Dependency Security Audit
