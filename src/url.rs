@@ -37,7 +37,7 @@ pub fn parse_youtube_url(raw: &str) -> Result<YouTubeLink, UrlError> {
         return Err(UrlError::Empty);
     }
 
-    let candidate = if trimmed.contains("://") {
+    let candidate = if has_explicit_scheme(trimmed) {
         trimmed.to_owned()
     } else {
         format!("https://{trimmed}")
@@ -78,6 +78,19 @@ pub fn parse_youtube_url(raw: &str) -> Result<YouTubeLink, UrlError> {
     })
 }
 
+fn has_explicit_scheme(raw: &str) -> bool {
+    let prefix = raw.split(['/', '?', '#']).next().unwrap_or("");
+    if let Some((scheme, _)) = prefix.split_once(':') {
+        !scheme.is_empty()
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+            && scheme.as_bytes()[0].is_ascii_alphabetic()
+    } else {
+        false
+    }
+}
+
 fn query_param(url: &Url, key: &str) -> Option<String> {
     url.query_pairs()
         .find(|(k, v)| k == key && !v.trim().is_empty())
@@ -115,7 +128,10 @@ mod tests {
     #[test]
     fn parses_standard_watch_url() {
         let link = parse_youtube_url("https://www.youtube.com/watch?v=jfKfPfyJRdk").unwrap();
-        assert_eq!(link.normalized_url, "https://www.youtube.com/watch?v=jfKfPfyJRdk");
+        assert_eq!(
+            link.normalized_url,
+            "https://www.youtube.com/watch?v=jfKfPfyJRdk"
+        );
         assert_eq!(link.fallback_title, "YouTube (jfKfPfyJRdk)");
         assert!(!link.is_playlist);
     }
@@ -161,6 +177,41 @@ mod tests {
         assert_eq!(
             parse_youtube_url("https://www.youtube.com/"),
             Err(UrlError::MissingMediaId)
+        );
+    }
+
+    #[test]
+    fn preserves_video_id_case_with_uppercase_host_and_hybrid_playlist_param() {
+        let link =
+            parse_youtube_url("HTTPS://WWW.YOUTUBE.COM/watch?v=AbC123xYz&list=PL999").unwrap();
+        assert!(!link.is_playlist);
+        assert_eq!(link.fallback_title, "YouTube (AbC123xYz)");
+        assert_eq!(
+            link.normalized_url,
+            "https://www.youtube.com/watch?v=AbC123xYz&list=PL999"
+        );
+    }
+
+    #[test]
+    fn rejects_mpv_flag_injection_and_dangerous_schemes() {
+        for payload in [
+            "--script=/tmp/evil.lua",
+            "-v",
+            "--ytdl-raw-options=exec=touch /tmp/pwned",
+            "https://youtube.com.evil.com/watch?v=abc",
+        ] {
+            assert!(
+                parse_youtube_url(payload).is_err(),
+                "payload should be rejected: {payload}"
+            );
+        }
+        assert_eq!(
+            parse_youtube_url("javascript:alert(1)"),
+            Err(UrlError::UnsupportedScheme)
+        );
+        assert_eq!(
+            parse_youtube_url("data:text/html,<h1>hi</h1>"),
+            Err(UrlError::UnsupportedScheme)
         );
     }
 }

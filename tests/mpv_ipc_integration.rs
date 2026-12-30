@@ -6,16 +6,26 @@ use mytube::mpv::{AudioBackend, MpvController, check_ytdlp_available, find_execu
 
 #[test]
 fn mpv_ipc_starts_accepts_commands_and_shuts_down_cleanly() {
-    if find_executable("mpv").is_none() {
-        return;
-    }
+    assert!(
+        find_executable("mpv").is_some(),
+        "mpv must be installed to run mpv_ipc_integration"
+    );
+    assert!(
+        check_ytdlp_available(),
+        "yt-dlp must be installed to run mpv_ipc_integration"
+    );
 
     let controller = MpvController::start(None).expect("mpv should start and accept IPC");
-    assert!(check_ytdlp_available());
 
-    controller.set_volume(65.0).expect("set_volume command should succeed");
-    controller.set_mute(true).expect("set_mute command should succeed");
-    controller.set_mute(false).expect("unmute command should succeed");
+    controller
+        .set_volume(65.0)
+        .expect("set_volume command should succeed");
+    controller
+        .set_mute(true)
+        .expect("set_mute command should succeed");
+    controller
+        .set_mute(false)
+        .expect("unmute command should succeed");
 
     thread::sleep(Duration::from_millis(150));
 

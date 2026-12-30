@@ -30,11 +30,26 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Run unit tests
-        run: cargo test --lib
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run unit and service tests
+        run: cargo test --lib --test player_service_tests
 
       - name: Run clippy
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Build release binary
         run: cargo build --release
+
+  security-audit:
+    name: Dependency Security Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run RustSec advisory audit
+        uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}

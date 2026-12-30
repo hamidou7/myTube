@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig};
+use souvlaki::{
+    MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
+};
 
 use crate::mpv::protocol::{PlaybackState, PlaybackStatus};
 use crate::player::PlayerService;

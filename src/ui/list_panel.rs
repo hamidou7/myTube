@@ -1,4 +1,6 @@
-use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2,
+};
 
 use crate::player::{PlayerService, UiSnapshot};
 use crate::theme::ThemePalette;
@@ -231,13 +233,12 @@ fn render_media_row(ui: &mut egui::Ui, spec: &MediaRowSpec<'_>, p: &ThemePalette
                 match spec.leading {
                     RowLeading::None => {}
                     RowLeading::ActiveBar => {
-                        let (bar, _) =
-                            ui.allocate_exact_size(Vec2::new(3.0, 16.0), Sense::hover());
-                        ui.painter().rect_filled(bar, CornerRadius::same(2), p.accent);
+                        let (bar, _) = ui.allocate_exact_size(Vec2::new(3.0, 16.0), Sense::hover());
+                        ui.painter()
+                            .rect_filled(bar, CornerRadius::same(2), p.accent);
                     }
                     RowLeading::Star => {
-                        let (star_r, _) =
-                            ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                        let (star_r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                         draw_icon(ui.painter(), star_r, IconKind::StarFilled, p.gold);
                     }
                 }

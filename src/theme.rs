@@ -101,8 +101,14 @@ impl ThemePalette {
 
 pub fn apply_adaptive_theme(ctx: &egui::Context) {
     ctx.set_theme(ThemePreference::System);
-    ctx.set_visuals_of(Theme::Light, build_visuals(ThemePalette::light(), Visuals::light()));
-    ctx.set_visuals_of(Theme::Dark, build_visuals(ThemePalette::dark(), Visuals::dark()));
+    ctx.set_visuals_of(
+        Theme::Light,
+        build_visuals(ThemePalette::light(), Visuals::light()),
+    );
+    ctx.set_visuals_of(
+        Theme::Dark,
+        build_visuals(ThemePalette::dark(), Visuals::dark()),
+    );
 }
 
 fn build_visuals(p: ThemePalette, mut v: Visuals) -> Visuals {
@@ -138,4 +144,89 @@ fn build_visuals(p: ThemePalette, mut v: Visuals) -> Visuals {
     v.selection.bg_fill = p.accent_soft;
     v.selection.stroke = Stroke::new(1.0, p.accent);
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn srgb_channel_to_linear(c: u8) -> f64 {
+        let s = f64::from(c) / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn relative_luminance(c: Color32) -> f64 {
+        0.2126 * srgb_channel_to_linear(c.r())
+            + 0.7152 * srgb_channel_to_linear(c.g())
+            + 0.0722 * srgb_channel_to_linear(c.b())
+    }
+
+    fn contrast_ratio(fg: Color32, bg: Color32) -> f64 {
+        let l1 = relative_luminance(fg);
+        let l2 = relative_luminance(bg);
+        let (bright, dark) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+        (bright + 0.05) / (dark + 0.05)
+    }
+
+    fn assert_palette_accessible(p: ThemePalette, name: &str) {
+        let checks = [
+            (
+                "text_primary on surface_bg",
+                p.text_primary,
+                p.surface_bg,
+                4.5,
+            ),
+            ("text_primary on card_bg", p.text_primary, p.card_bg, 4.5),
+            (
+                "text_primary on control_bg",
+                p.text_primary,
+                p.control_bg,
+                4.5,
+            ),
+            (
+                "text_primary on segment_active",
+                p.text_primary,
+                p.segment_active,
+                4.5,
+            ),
+            (
+                "text_primary on row_active",
+                p.text_primary,
+                p.row_active,
+                4.5,
+            ),
+            (
+                "text_secondary on surface_bg",
+                p.text_secondary,
+                p.surface_bg,
+                4.5,
+            ),
+            (
+                "text_secondary on card_bg",
+                p.text_secondary,
+                p.card_bg,
+                4.5,
+            ),
+            ("error_text on error_bg", p.error_text, p.error_bg, 4.5),
+            ("white on accent", Color32::WHITE, p.accent, 3.0),
+        ];
+
+        for (label, fg, bg, min_ratio) in checks {
+            let ratio = contrast_ratio(fg, bg);
+            assert!(
+                ratio >= min_ratio,
+                "{name} palette failed WCAG contrast for {label}: got {ratio:.2}, expected >= {min_ratio:.2}"
+            );
+        }
+    }
+
+    #[test]
+    fn light_and_dark_palettes_meet_wcag_contrast_ratios() {
+        assert_palette_accessible(ThemePalette::light(), "light");
+        assert_palette_accessible(ThemePalette::dark(), "dark");
+    }
 }

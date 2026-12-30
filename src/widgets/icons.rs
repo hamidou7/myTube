@@ -85,16 +85,28 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Col
             draw_speaker(painter, rect, color, kind == IconKind::Muted);
         }
         IconKind::StarFilled | IconKind::StarOutline => {
-            draw_star(painter, c, w.min(h) * 0.48, color, kind == IconKind::StarFilled);
+            draw_star(
+                painter,
+                c,
+                w.min(h) * 0.48,
+                color,
+                kind == IconKind::StarFilled,
+            );
         }
         IconKind::Plus => {
             let pad = w * 0.18;
             painter.line_segment(
-                [Pos2::new(c.x, rect.top() + pad), Pos2::new(c.x, rect.bottom() - pad)],
+                [
+                    Pos2::new(c.x, rect.top() + pad),
+                    Pos2::new(c.x, rect.bottom() - pad),
+                ],
                 stroke,
             );
             painter.line_segment(
-                [Pos2::new(rect.left() + pad, c.y), Pos2::new(rect.right() - pad, c.y)],
+                [
+                    Pos2::new(rect.left() + pad, c.y),
+                    Pos2::new(rect.right() - pad, c.y),
+                ],
                 stroke,
             );
         }
@@ -142,33 +154,57 @@ fn draw_repeat(painter: &egui::Painter, rect: Rect, color: Color32) {
     let s = Stroke::new(1.7, color);
     let arrow = w * 0.18;
 
-    painter.line_segment([Pos2::new(r.left(), r.top()), Pos2::new(r.right(), r.top())], s);
     painter.line_segment(
-        [Pos2::new(r.right(), r.bottom()), Pos2::new(r.left(), r.bottom())],
+        [Pos2::new(r.left(), r.top()), Pos2::new(r.right(), r.top())],
         s,
     );
     painter.line_segment(
-        [Pos2::new(r.left(), r.top()), Pos2::new(r.left(), r.top() + h * 0.22)],
+        [
+            Pos2::new(r.right(), r.bottom()),
+            Pos2::new(r.left(), r.bottom()),
+        ],
         s,
     );
     painter.line_segment(
-        [Pos2::new(r.right(), r.bottom()), Pos2::new(r.right(), r.bottom() - h * 0.22)],
+        [
+            Pos2::new(r.left(), r.top()),
+            Pos2::new(r.left(), r.top() + h * 0.22),
+        ],
         s,
     );
     painter.line_segment(
-        [Pos2::new(r.right() - arrow, r.top() - arrow * 0.7), Pos2::new(r.right(), r.top())],
+        [
+            Pos2::new(r.right(), r.bottom()),
+            Pos2::new(r.right(), r.bottom() - h * 0.22),
+        ],
         s,
     );
     painter.line_segment(
-        [Pos2::new(r.right() - arrow, r.top() + arrow * 0.7), Pos2::new(r.right(), r.top())],
+        [
+            Pos2::new(r.right() - arrow, r.top() - arrow * 0.7),
+            Pos2::new(r.right(), r.top()),
+        ],
         s,
     );
     painter.line_segment(
-        [Pos2::new(r.left() + arrow, r.bottom() - arrow * 0.7), Pos2::new(r.left(), r.bottom())],
+        [
+            Pos2::new(r.right() - arrow, r.top() + arrow * 0.7),
+            Pos2::new(r.right(), r.top()),
+        ],
         s,
     );
     painter.line_segment(
-        [Pos2::new(r.left() + arrow, r.bottom() + arrow * 0.7), Pos2::new(r.left(), r.bottom())],
+        [
+            Pos2::new(r.left() + arrow, r.bottom() - arrow * 0.7),
+            Pos2::new(r.left(), r.bottom()),
+        ],
+        s,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(r.left() + arrow, r.bottom() + arrow * 0.7),
+            Pos2::new(r.left(), r.bottom()),
+        ],
         s,
     );
 }
@@ -195,8 +231,14 @@ fn draw_speaker(painter: &egui::Painter, rect: Rect, color: Color32, muted: bool
         let x_s = Stroke::new(1.7, color);
         let xl = rect.left() + w * 0.66;
         let xr = rect.right() - w * 0.06;
-        painter.line_segment([Pos2::new(xl, c.y - h * 0.18), Pos2::new(xr, c.y + h * 0.18)], x_s);
-        painter.line_segment([Pos2::new(xr, c.y - h * 0.18), Pos2::new(xl, c.y + h * 0.18)], x_s);
+        painter.line_segment(
+            [Pos2::new(xl, c.y - h * 0.18), Pos2::new(xr, c.y + h * 0.18)],
+            x_s,
+        );
+        painter.line_segment(
+            [Pos2::new(xr, c.y - h * 0.18), Pos2::new(xl, c.y + h * 0.18)],
+            x_s,
+        );
     } else {
         let wave = Stroke::new(1.6, color);
         painter.line_segment(
@@ -222,7 +264,10 @@ fn draw_star(painter: &egui::Painter, center: Pos2, outer_r: f32, color: Color32
     for i in 0..10 {
         let angle = -PI * 0.5 + (i as f32) * (PI / 5.0);
         let r = if i % 2 == 0 { outer_r } else { inner_r };
-        pts.push(Pos2::new(center.x + angle.cos() * r, center.y + angle.sin() * r));
+        pts.push(Pos2::new(
+            center.x + angle.cos() * r,
+            center.y + angle.sin() * r,
+        ));
     }
 
     if filled {

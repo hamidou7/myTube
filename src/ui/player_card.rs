@@ -38,7 +38,11 @@ fn render_title_row(
     p: &ThemePalette,
 ) {
     ui.horizontal(|ui| {
-        let star_space = if snapshot.current_index.is_some() { 32.0 } else { 0.0 };
+        let star_space = if snapshot.current_index.is_some() {
+            32.0
+        } else {
+            0.0
+        };
         let title_w = (ui.available_width() - star_space).max(100.0);
 
         ui.allocate_ui_with_layout(
@@ -242,7 +246,11 @@ fn render_volume_row(
             IconKind::Volume
         };
         if icon_button(ui, 26.0, vol_icon, p.text_secondary, pb.muted, true, p)
-            .on_hover_text(if pb.muted { "Réactiver le son" } else { "Couper le son" })
+            .on_hover_text(if pb.muted {
+                "Réactiver le son"
+            } else {
+                "Couper le son"
+            })
             .clicked()
         {
             player.toggle_mute();
@@ -266,7 +274,11 @@ fn render_volume_row(
         }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let pct = if pb.muted { 0 } else { pb.volume.round() as u32 };
+            let pct = if pb.muted {
+                0
+            } else {
+                pb.volume.round() as u32
+            };
             ui.label(
                 RichText::new(format!("{pct}%"))
                     .size(11.0)

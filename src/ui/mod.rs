@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2,
+};
 
 use crate::mpv::protocol::PlaybackStatus;
 use crate::player::{PlayerService, UiSnapshot};
@@ -57,7 +59,12 @@ impl MyTubeApp {
         ui.horizontal(|ui| {
             app_badge(ui, 24.0, p);
             ui.add_space(2.0);
-            ui.label(RichText::new("myTube").size(17.0).strong().color(p.text_primary));
+            ui.label(
+                RichText::new("myTube")
+                    .size(17.0)
+                    .strong()
+                    .color(p.text_primary),
+            );
 
             let (dot_color, status_text) = status_indicator(snapshot.playback.status, p);
             ui.add_space(4.0);
@@ -70,8 +77,13 @@ impl MyTubeApp {
                         ui.spacing_mut().item_spacing.x = 5.0;
                         let (dot_rect, _) =
                             ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
-                        ui.painter().circle_filled(dot_rect.center(), 3.2, dot_color);
-                        ui.label(RichText::new(status_text).size(11.0).color(p.text_secondary));
+                        ui.painter()
+                            .circle_filled(dot_rect.center(), 3.2, dot_color);
+                        ui.label(
+                            RichText::new(status_text)
+                                .size(11.0)
+                                .color(p.text_secondary),
+                        );
                     });
                 });
 
@@ -136,7 +148,11 @@ impl MyTubeApp {
             ui.add_space(7.0);
             ui.horizontal(|ui| {
                 let play_fill = if has_text { p.accent } else { p.control_bg };
-                let play_fg = if has_text { Color32::WHITE } else { p.text_muted };
+                let play_fg = if has_text {
+                    Color32::WHITE
+                } else {
+                    p.text_muted
+                };
                 let play_btn = egui::Button::new(RichText::new("Lire").strong().color(play_fg))
                     .fill(play_fill)
                     .corner_radius(CornerRadius::same(7));
@@ -149,7 +165,11 @@ impl MyTubeApp {
                 }
 
                 let sec_btn = |label: &str| {
-                    let fg = if has_text { p.text_primary } else { p.text_muted };
+                    let fg = if has_text {
+                        p.text_primary
+                    } else {
+                        p.text_muted
+                    };
                     egui::Button::new(RichText::new(label).size(12.0).color(fg))
                         .fill(p.control_bg)
                         .corner_radius(CornerRadius::same(7))
@@ -259,7 +279,13 @@ impl eframe::App for MyTubeApp {
                 ui.add_space(2.0);
                 self.render_banners(ui, &snapshot, &palette);
                 self.render_url_bar(ui, &palette);
-                render_now_playing(ui, &self.player, &snapshot, &mut self.seeking_value, &palette);
+                render_now_playing(
+                    ui,
+                    &self.player,
+                    &snapshot,
+                    &mut self.seeking_value,
+                    &palette,
+                );
                 render_lists(ui, &self.player, &snapshot, &mut self.active_tab, &palette);
             });
     }

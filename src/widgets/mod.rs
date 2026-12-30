@@ -2,7 +2,9 @@ pub mod icons;
 
 use std::f32::consts::PI;
 
-use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Response, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{
+    self, Color32, CornerRadius, Pos2, Rect, Response, RichText, Sense, Stroke, Vec2,
+};
 
 use crate::theme::ThemePalette;
 
@@ -11,8 +13,17 @@ pub use self::icons::{IconKind, draw_icon};
 pub fn app_badge(ui: &mut egui::Ui, size: f32, palette: &ThemePalette) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same((size * 0.28) as u8), palette.accent);
-    draw_icon(painter, rect.shrink(size * 0.24), IconKind::Play, Color32::WHITE);
+    painter.rect_filled(
+        rect,
+        CornerRadius::same((size * 0.28) as u8),
+        palette.accent,
+    );
+    draw_icon(
+        painter,
+        rect.shrink(size * 0.24),
+        IconKind::Play,
+        Color32::WHITE,
+    );
 }
 
 pub fn ghost_button(ui: &mut egui::Ui, label: &str, color: Color32) -> Response {
@@ -185,8 +196,10 @@ pub fn slim_slider(
         } else {
             4.2
         };
-        let thumb_center =
-            Pos2::new(fill_x.clamp(rect.left() + thumb_r, rect.right() - thumb_r), cy);
+        let thumb_center = Pos2::new(
+            fill_x.clamp(rect.left() + thumb_r, rect.right() - thumb_r),
+            cy,
+        );
         painter.circle_filled(thumb_center, thumb_r, Color32::WHITE);
         painter.circle_stroke(thumb_center, thumb_r, Stroke::new(1.5, accent));
     }

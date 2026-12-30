@@ -79,10 +79,16 @@ impl PlaybackState {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum MpvMessage {
-    PropertyChanged { id: u64, data: Option<Value> },
+    PropertyChanged {
+        id: u64,
+        data: Option<Value>,
+    },
     StartFile,
     FileLoaded,
-    EndFile { reason: String, file_error: Option<String> },
+    EndFile {
+        reason: String,
+        file_error: Option<String>,
+    },
     Other,
 }
 
@@ -289,7 +295,10 @@ mod tests {
         let load = cmd_loadfile("https://youtu.be/abc");
         assert!(load.ends_with('\n'));
         let v: Value = serde_json::from_str(load.trim()).unwrap();
-        assert_eq!(v["command"], json!(["loadfile", "https://youtu.be/abc", "replace"]));
+        assert_eq!(
+            v["command"],
+            json!(["loadfile", "https://youtu.be/abc", "replace"])
+        );
 
         let vol = cmd_set_volume(140.0);
         let v: Value = serde_json::from_str(vol.trim()).unwrap();
@@ -324,18 +333,16 @@ mod tests {
             Some(MpvEvent::TitleChanged("Lofi Girl Radio".to_owned()))
         );
 
-        let dur = parse_mpv_line(
-            r#"{"event":"property-change","id":3,"name":"duration","data":185.4}"#,
-        )
-        .unwrap();
+        let dur =
+            parse_mpv_line(r#"{"event":"property-change","id":3,"name":"duration","data":185.4}"#)
+                .unwrap();
         apply_mpv_message(&mut state, dur);
         assert_eq!(state.duration_secs, Some(185.4));
         assert!(!state.is_live());
 
-        let paused = parse_mpv_line(
-            r#"{"event":"property-change","id":1,"name":"pause","data":true}"#,
-        )
-        .unwrap();
+        let paused =
+            parse_mpv_line(r#"{"event":"property-change","id":1,"name":"pause","data":true}"#)
+                .unwrap();
         apply_mpv_message(&mut state, paused);
         assert_eq!(state.status, PlaybackStatus::Paused);
     }

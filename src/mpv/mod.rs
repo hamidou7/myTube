@@ -15,8 +15,8 @@ use thiserror::Error;
 use self::ipc::{IpcEndpoint, IpcStream};
 use self::protocol::{
     MpvEvent, OBSERVED_PROPERTIES, PlaybackState, apply_mpv_message, cmd_loadfile,
-    cmd_observe_property, cmd_quit, cmd_seek_absolute, cmd_set_mute, cmd_set_pause,
-    cmd_set_volume, cmd_stop, cmd_toggle_pause, parse_mpv_line,
+    cmd_observe_property, cmd_quit, cmd_seek_absolute, cmd_set_mute, cmd_set_pause, cmd_set_volume,
+    cmd_stop, cmd_toggle_pause, parse_mpv_line,
 };
 
 #[derive(Debug, Error)]

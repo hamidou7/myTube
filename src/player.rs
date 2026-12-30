@@ -7,7 +7,8 @@ use crate::mpv::{AudioBackend, MpvController, MpvError, RepaintCallback, check_y
 use crate::queue::{PlayQueue, QueueItem, RemoveOutcome};
 use crate::url::parse_youtube_url;
 
-type BackendFactory = Arc<dyn Fn(Option<RepaintCallback>) -> Result<Box<dyn AudioBackend>, MpvError> + Send + Sync>;
+pub type BackendFactory =
+    Arc<dyn Fn(Option<RepaintCallback>) -> Result<Box<dyn AudioBackend>, MpvError> + Send + Sync>;
 
 #[derive(Debug, Clone)]
 pub struct UiSnapshot {
@@ -295,7 +296,8 @@ impl PlayerService {
                 }
                 Ok(None) => {}
                 Err(err) => {
-                    st.last_error = Some(format!("Impossible de mettre à jour les favoris : {err}"));
+                    st.last_error =
+                        Some(format!("Impossible de mettre à jour les favoris : {err}"));
                 }
             }
         }
@@ -557,7 +559,10 @@ impl PlayerService {
                 .state
                 .lock()
                 .map_err(|_| "file d'attente indisponible".to_owned())?;
-            st.queue.play_now(url, title.clone(), is_playlist).url.clone()
+            st.queue
+                .play_now(url, title.clone(), is_playlist)
+                .url
+                .clone()
         };
 
         self.load_into_backend(&url_to_play)?;
@@ -613,14 +618,9 @@ impl PlayerService {
             .map_err(|_| "moteur audio indisponible".to_owned())?;
 
         if guard.is_none() {
-            let cb = self
-                .on_backend_change
-                .lock()
-                .ok()
-                .and_then(|g| g.clone());
-            let restarted = (self.factory)(cb).map_err(|e| {
-                format!("Impossible de redémarrer mpv : {e}")
-            })?;
+            let cb = self.on_backend_change.lock().ok().and_then(|g| g.clone());
+            let restarted =
+                (self.factory)(cb).map_err(|e| format!("Impossible de redémarrer mpv : {e}"))?;
             *guard = Some(restarted);
         }
 
@@ -633,181 +633,5 @@ impl PlayerService {
         }
         let _ = backend.set_pause(false);
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct FakeAudioBackend {
-        loaded: Arc<Mutex<Vec<String>>>,
-        events: Arc<Mutex<Vec<MpvEvent>>>,
-        playback: Arc<Mutex<PlaybackState>>,
-    }
-
-    impl AudioBackend for FakeAudioBackend {
-        fn snapshot(&self) -> PlaybackState {
-            self.playback.lock().unwrap().clone()
-        }
-
-        fn drain_events(&self) -> Vec<MpvEvent> {
-            let mut evs = self.events.lock().unwrap();
-            std::mem::take(&mut *evs)
-        }
-
-        fn load(&self, url: &str) -> Result<(), MpvError> {
-            self.loaded.lock().unwrap().push(url.to_owned());
-            let mut pb = self.playback.lock().unwrap();
-            pb.idle = false;
-            Ok(())
-        }
-
-        fn set_pause(&self, paused: bool) -> Result<(), MpvError> {
-            self.playback.lock().unwrap().paused = paused;
-            Ok(())
-        }
-
-        fn toggle_pause(&self) -> Result<(), MpvError> {
-            let mut pb = self.playback.lock().unwrap();
-            pb.paused = !pb.paused;
-            Ok(())
-        }
-
-        fn stop(&self) -> Result<(), MpvError> {
-            self.playback.lock().unwrap().idle = true;
-            Ok(())
-        }
-
-        fn seek(&self, seconds: f64) -> Result<(), MpvError> {
-            self.playback.lock().unwrap().position_secs = seconds;
-            Ok(())
-        }
-
-        fn set_volume(&self, volume: f64) -> Result<(), MpvError> {
-            self.playback.lock().unwrap().volume = volume;
-            Ok(())
-        }
-
-        fn set_mute(&self, muted: bool) -> Result<(), MpvError> {
-            self.playback.lock().unwrap().muted = muted;
-            Ok(())
-        }
-
-        fn shutdown(&self) {}
-    }
-
-    struct Harness {
-        service: Arc<PlayerService>,
-        loaded: Arc<Mutex<Vec<String>>>,
-        events: Arc<Mutex<Vec<MpvEvent>>>,
-        starts: Arc<AtomicUsize>,
-    }
-
-    fn make_harness() -> Harness {
-        let loaded = Arc::new(Mutex::new(Vec::new()));
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let playback = Arc::new(Mutex::new(PlaybackState::default()));
-        let starts = Arc::new(AtomicUsize::new(0));
-
-        let loaded_c = Arc::clone(&loaded);
-        let events_c = Arc::clone(&events);
-        let playback_c = Arc::clone(&playback);
-        let starts_c = Arc::clone(&starts);
-
-        let factory: BackendFactory = Arc::new(move |_| {
-            starts_c.fetch_add(1, Ordering::SeqCst);
-            Ok(Box::new(FakeAudioBackend {
-                loaded: Arc::clone(&loaded_c),
-                events: Arc::clone(&events_c),
-                playback: Arc::clone(&playback_c),
-            }))
-        });
-
-        let repaint: RepaintCallback = Arc::new(|| {});
-        let service = PlayerService::with_dependencies(
-            factory,
-            FavoritesStore::default(),
-            true,
-            repaint,
-        );
-
-        Harness {
-            service,
-            loaded,
-            events,
-            starts,
-        }
-    }
-
-    #[test]
-    fn auto_advances_on_track_finished() {
-        let h = make_harness();
-        h.service.enqueue_url("https://youtu.be/aaa").unwrap();
-        h.service.enqueue_url("https://youtu.be/bbb").unwrap();
-        assert_eq!(h.loaded.lock().unwrap().as_slice(), &["https://youtu.be/aaa"]);
-
-        h.events.lock().unwrap().push(MpvEvent::TrackFinished);
-        h.service.process_backend_events();
-        assert_eq!(
-            h.loaded.lock().unwrap().as_slice(),
-            &["https://youtu.be/aaa", "https://youtu.be/bbb"]
-        );
-    }
-
-    #[test]
-    fn ignores_stale_title_before_file_started_and_updates_favorite_after() {
-        let h = make_harness();
-        h.service.add_favorite_url("https://youtu.be/bbb").unwrap();
-        h.service.play_url_now("https://youtu.be/bbb").unwrap();
-
-        h.events
-            .lock()
-            .unwrap()
-            .push(MpvEvent::TitleChanged("Stale Track A".to_owned()));
-        h.service.process_backend_events();
-        assert_eq!(h.service.snapshot().favorites[0].title, "YouTube (bbb)");
-
-        {
-            let mut evs = h.events.lock().unwrap();
-            evs.push(MpvEvent::FileStarted);
-            evs.push(MpvEvent::TitleChanged("Real Track B".to_owned()));
-        }
-        h.service.process_backend_events();
-        let snap = h.service.snapshot();
-        assert_eq!(snap.items[0].title, "Real Track B");
-        assert_eq!(snap.favorites[0].title, "Real Track B");
-    }
-
-    #[test]
-    fn restarts_backend_lazily_after_disconnect() {
-        let h = make_harness();
-        assert_eq!(h.starts.load(Ordering::SeqCst), 1);
-
-        h.events.lock().unwrap().push(MpvEvent::Disconnected);
-        h.service.process_backend_events();
-        assert!(!h.service.snapshot().mpv_ready);
-
-        h.service.play_url_now("https://youtu.be/ccc").unwrap();
-        assert_eq!(h.starts.load(Ordering::SeqCst), 2);
-        assert!(h.service.snapshot().mpv_ready);
-    }
-
-    #[test]
-    fn removing_active_track_loads_next_or_stops() {
-        let h = make_harness();
-        h.service.enqueue_url("https://youtu.be/111").unwrap();
-        h.service.enqueue_url("https://youtu.be/222").unwrap();
-
-        h.service.remove_at(0);
-        assert_eq!(
-            h.loaded.lock().unwrap().as_slice(),
-            &["https://youtu.be/111", "https://youtu.be/222"]
-        );
-
-        h.service.remove_at(0);
-        assert!(h.service.snapshot().items.is_empty());
-        assert!(h.service.snapshot().playback.idle);
     }
 }
