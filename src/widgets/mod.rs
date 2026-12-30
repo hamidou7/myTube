@@ -1,9 +1,11 @@
 pub mod icons;
 
 use std::f32::consts::PI;
+use std::time::Duration;
 
 use eframe::egui::{
-    self, Color32, CornerRadius, Pos2, Rect, Response, RichText, Sense, Stroke, Vec2,
+    self, Color32, CornerRadius, EventFilter, Key, Pos2, Rect, Response, RichText, Role, Sense,
+    Stroke, StrokeKind, Vec2, WidgetInfo,
 };
 
 use crate::theme::ThemePalette;
@@ -33,6 +35,24 @@ pub fn ghost_button(ui: &mut egui::Ui, label: &str, color: Color32) -> Response 
     ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Contour des widgets dessinés à la main quand le clavier les cible.
+pub fn paint_focus_ring(
+    ui: &egui::Ui,
+    rect: Rect,
+    radius: CornerRadius,
+    response: &Response,
+    palette: &ThemePalette,
+) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(2.0, palette.focus_ring),
+            StrokeKind::Outside,
+        );
+    }
+}
+
 pub fn primary_play_button(
     ui: &mut egui::Ui,
     is_playing: bool,
@@ -41,7 +61,11 @@ pub fn primary_play_button(
 ) -> Response {
     let diameter = 42.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let label = if is_playing { "Pause" } else { "Lecture" };
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label);
 
     if ui.is_rect_visible(rect) {
         let fill = if response.is_pointer_button_down_on() || response.hovered() {
@@ -57,6 +81,7 @@ pub fn primary_play_button(
         painter.circle_filled(rect.center(), diameter * 0.5, fill);
 
         if is_loading {
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
             let t = ui.input(|i| i.time) as f32;
             let angle = (t * 4.5) % (2.0 * PI);
             let r = 8.0;
@@ -74,60 +99,111 @@ pub fn primary_play_button(
         } else {
             draw_icon(painter, rect.shrink(10.0), IconKind::Play, Color32::WHITE);
         }
+        paint_focus_ring(ui, rect, CornerRadius::same(21), &response, palette);
     }
 
     response
 }
 
-pub fn icon_button(
-    ui: &mut egui::Ui,
-    size: f32,
+/// Bouton icône. `label` sert à la fois d'infobulle et de nom accessible.
+#[must_use]
+pub struct IconButton<'a> {
     kind: IconKind,
-    color: Color32,
+    label: &'a str,
+    size: f32,
+    color: Option<Color32>,
     active: bool,
     enabled: bool,
-    palette: &ThemePalette,
-) -> Response {
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, mut response) = ui.allocate_exact_size(Vec2::splat(size), sense);
-    if enabled {
-        response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+}
+
+impl<'a> IconButton<'a> {
+    pub fn new(kind: IconKind, label: &'a str) -> Self {
+        Self {
+            kind,
+            label,
+            size: 30.0,
+            color: None,
+            active: false,
+            enabled: true,
+        }
     }
 
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        let bg = if !enabled {
-            Color32::TRANSPARENT
-        } else if active {
-            palette.accent_soft
-        } else if response.is_pointer_button_down_on() {
-            palette.control_active
-        } else if response.hovered() {
-            palette.control_hover
-        } else {
-            Color32::TRANSPARENT
-        };
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = size;
+        self
+    }
 
-        if bg != Color32::TRANSPARENT {
-            painter.rect_filled(rect, CornerRadius::same((size * 0.3) as u8), bg);
+    pub fn color(mut self, color: Color32) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub fn show(self, ui: &mut egui::Ui, palette: &ThemePalette) -> Response {
+        let sense = if self.enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let (rect, mut response) = ui.allocate_exact_size(Vec2::splat(self.size), sense);
+        response.widget_info(|| {
+            WidgetInfo::selected(Role::Button, self.enabled, self.active, self.label)
+        });
+        if self.enabled {
+            response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
         }
 
-        let icon_color = if !enabled {
-            palette.text_muted.gamma_multiply(0.45)
-        } else if active {
-            palette.accent
-        } else {
-            color
-        };
+        if ui.is_rect_visible(rect) {
+            let bg = if !self.enabled {
+                Color32::TRANSPARENT
+            } else if self.active {
+                palette.accent_soft
+            } else if response.is_pointer_button_down_on() {
+                palette.control_active
+            } else if response.hovered() {
+                palette.control_hover
+            } else {
+                Color32::TRANSPARENT
+            };
+            let radius = CornerRadius::same((self.size * 0.3) as u8);
+            ui.painter().rect_filled(rect, radius, bg);
 
-        draw_icon(painter, rect.shrink(size * 0.24), kind, icon_color);
+            let icon_color = if !self.enabled {
+                palette.text_muted.gamma_multiply(0.45)
+            } else if self.active {
+                palette.accent_text
+            } else {
+                self.color.unwrap_or(palette.text_secondary)
+            };
+            draw_icon(
+                ui.painter(),
+                rect.shrink(self.size * 0.24),
+                self.kind,
+                icon_color,
+            );
+            paint_focus_ring(ui, rect, radius, &response, palette);
+        }
+
+        response.on_hover_text(self.label)
     }
+}
 
-    response
+pub struct SliderSpec<'a> {
+    pub label: &'a str,
+    pub value: f64,
+    pub max: f64,
+    /// Pas appliqué par les flèches gauche et droite.
+    pub step: f64,
+    pub width: f32,
 }
 
 pub struct SliderInteraction {
@@ -138,34 +214,46 @@ pub struct SliderInteraction {
 
 pub fn slim_slider(
     ui: &mut egui::Ui,
-    value: f64,
-    min: f64,
-    max: f64,
-    width: f32,
-    accent: Color32,
-    track_bg: Color32,
+    spec: &SliderSpec<'_>,
+    palette: &ThemePalette,
 ) -> SliderInteraction {
-    let height = 18.0;
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(width.max(40.0), height), Sense::click_and_drag());
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(spec.width.max(40.0), 18.0),
+        Sense::click_and_drag(),
+    );
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
 
-    let span = (max - min).max(f64::EPSILON);
-    let mut current = value.clamp(min, max);
-    let mut committed = false;
+    let max = spec.max.max(f64::EPSILON);
+    let mut current = spec.value.clamp(0.0, max);
+    let mut committed = response.clicked() || response.drag_stopped();
 
-    if (response.dragged() || response.clicked())
+    if (response.dragged() || committed)
         && let Some(pointer) = response.interact_pointer_pos()
     {
-        let t = ((pointer.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0) as f64;
-        current = min + t * span;
-        if response.clicked() {
+        let t = ((pointer.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
+        current = f64::from(t) * max;
+    }
+
+    if response.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                response.id,
+                EventFilter {
+                    horizontal_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        let steps = ui.input(|i| {
+            f64::from(i.num_presses(Key::ArrowRight) as u32)
+                - f64::from(i.num_presses(Key::ArrowLeft) as u32)
+        });
+        if steps != 0.0 {
+            current = (current + steps * spec.step).clamp(0.0, max);
             committed = true;
         }
     }
-    if response.drag_stopped() {
-        committed = true;
-    }
+    response.widget_info(|| WidgetInfo::slider(true, current, spec.label));
 
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
@@ -177,16 +265,16 @@ pub fn slim_slider(
             Pos2::new(rect.right(), cy + track_h * 0.5),
         );
         let radius = CornerRadius::same((track_h * 0.5).ceil() as u8);
-        painter.rect_filled(track_rect, radius, track_bg);
+        painter.rect_filled(track_rect, radius, palette.track_bg);
 
-        let frac = ((current - min) / span).clamp(0.0, 1.0) as f32;
+        let frac = (current / max).clamp(0.0, 1.0) as f32;
         let fill_x = rect.left() + rect.width() * frac;
         if fill_x > rect.left() + 0.5 {
             let fill_rect = Rect::from_min_max(
                 Pos2::new(rect.left(), track_rect.top()),
                 Pos2::new(fill_x, track_rect.bottom()),
             );
-            painter.rect_filled(fill_rect, radius, accent);
+            painter.rect_filled(fill_rect, radius, palette.accent);
         }
 
         let thumb_r = if response.dragged() {
@@ -201,7 +289,8 @@ pub fn slim_slider(
             cy,
         );
         painter.circle_filled(thumb_center, thumb_r, Color32::WHITE);
-        painter.circle_stroke(thumb_center, thumb_r, Stroke::new(1.5, accent));
+        painter.circle_stroke(thumb_center, thumb_r, Stroke::new(1.5, palette.accent));
+        paint_focus_ring(ui, rect, CornerRadius::same(6), &response, palette);
     }
 
     SliderInteraction {

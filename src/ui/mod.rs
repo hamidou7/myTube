@@ -6,14 +6,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2,
+    self, Align, Color32, CornerRadius, Frame, Key, Layout, Margin, Modifiers, RichText, Sense,
+    Stroke, Vec2,
 };
 
-use crate::mpv::protocol::PlaybackStatus;
+use crate::playback::PlaybackStatus;
 use crate::player::{PlayerService, UiSnapshot};
 use crate::theme::ThemePalette;
 use crate::tray::TrayHandle;
-use crate::widgets::{IconKind, app_badge, ghost_button, icon_button};
+use crate::widgets::{IconButton, IconKind, app_badge, ghost_button};
 use crate::window_ctrl;
 
 use self::list_panel::{ListTab, initial_tab, render_lists};
@@ -56,7 +57,7 @@ impl MyTubeApp {
     }
 
     fn render_header(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot, p: &ThemePalette) {
-        ui.horizontal(|ui| {
+        centered_row(ui, 28.0, |ui| {
             app_badge(ui, 24.0, p);
             ui.add_space(2.0);
             ui.label(
@@ -112,9 +113,10 @@ impl MyTubeApp {
             ui.set_width(ui.available_width());
             let has_text = !self.url_input.trim().is_empty();
 
-            ui.horizontal(|ui| {
+            centered_row(ui, 30.0, |ui| {
                 let paste_w = 30.0;
-                let input_w = (ui.available_width() - paste_w - 6.0).max(120.0);
+                let input_w =
+                    (ui.available_width() - paste_w - ui.spacing().item_spacing.x).max(120.0);
 
                 let input_resp = ui.add_sized(
                     [input_w, 30.0],
@@ -129,35 +131,29 @@ impl MyTubeApp {
                     self.submit_url(UrlAction::PlayNow);
                 }
 
-                if icon_button(
-                    ui,
-                    30.0,
+                if IconButton::new(
                     IconKind::Clipboard,
-                    p.text_secondary,
-                    false,
-                    true,
-                    p,
+                    "Coller et lire le lien du presse-papiers",
                 )
-                .on_hover_text("Coller et lire le lien du presse-papiers")
+                .show(ui, p)
                 .clicked()
                 {
-                    let _ = self.player.paste_and_play();
+                    self.player.paste_and_play();
                 }
             });
 
+            // Sans lien saisi, la carte reste sur une ligne et laisse la place aux stations.
+            if !has_text {
+                return;
+            }
             ui.add_space(7.0);
             ui.horizontal(|ui| {
-                let play_fill = if has_text { p.accent } else { p.control_bg };
-                let play_fg = if has_text {
-                    Color32::WHITE
-                } else {
-                    p.text_muted
-                };
-                let play_btn = egui::Button::new(RichText::new("Lire").strong().color(play_fg))
-                    .fill(play_fill)
-                    .corner_radius(CornerRadius::same(7));
+                let play_btn =
+                    egui::Button::new(RichText::new("Lire").strong().color(Color32::WHITE))
+                        .fill(p.accent)
+                        .corner_radius(CornerRadius::same(7));
                 if ui
-                    .add_enabled(has_text, play_btn)
+                    .add(play_btn)
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
@@ -165,18 +161,13 @@ impl MyTubeApp {
                 }
 
                 let sec_btn = |label: &str| {
-                    let fg = if has_text {
-                        p.text_primary
-                    } else {
-                        p.text_muted
-                    };
-                    egui::Button::new(RichText::new(label).size(12.0).color(fg))
+                    egui::Button::new(RichText::new(label).size(12.0).color(p.text_primary))
                         .fill(p.control_bg)
                         .corner_radius(CornerRadius::same(7))
                 };
 
                 if ui
-                    .add_enabled(has_text, sec_btn("+ File"))
+                    .add(sec_btn("+ File"))
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
@@ -184,7 +175,7 @@ impl MyTubeApp {
                 }
 
                 if ui
-                    .add_enabled(has_text, sec_btn("+ Favori"))
+                    .add(sec_btn("+ Favori"))
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
@@ -202,18 +193,24 @@ impl MyTubeApp {
                 .inner_margin(Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let msg_w = (ui.available_width() - 32.0).max(80.0);
-                        ui.allocate_ui(Vec2::new(msg_w, 18.0), |ui| {
-                            ui.label(RichText::new(err).size(11.5).color(p.error_text));
+                    ui.horizontal_top(|ui| {
+                        let close_w = 22.0 + ui.spacing().item_spacing.x;
+                        ui.vertical(|ui| {
+                            ui.set_width((ui.available_width() - close_w).max(80.0));
+                            ui.add_space(3.0);
+                            ui.add(
+                                egui::Label::new(RichText::new(err).size(11.5).color(p.error_text))
+                                    .wrap(),
+                            );
                         });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if icon_button(ui, 22.0, IconKind::Close, p.error_text, false, true, p)
-                                .clicked()
-                            {
-                                self.player.clear_error();
-                            }
-                        });
+                        if IconButton::new(IconKind::Close, "Fermer le message")
+                            .size(22.0)
+                            .color(p.error_text)
+                            .show(ui, p)
+                            .clicked()
+                        {
+                            self.player.clear_error();
+                        }
                     });
                 });
             ui.add_space(6.0);
@@ -222,6 +219,30 @@ impl MyTubeApp {
                 egui::Label::new(RichText::new(notice).size(11.0).color(p.text_muted)).truncate(),
             );
             ui.add_space(4.0);
+        }
+    }
+
+    /// Espace : lecture / pause. ⌘ ou Ctrl + flèches : piste précédente / suivante.
+    /// Inactif dès qu'un widget a le focus, pour ne pas gêner la saisie.
+    fn handle_shortcuts(&self, ctx: &egui::Context, snapshot: &UiSnapshot) {
+        if ctx.memory(|m| m.focused().is_some()) {
+            return;
+        }
+        let (toggle, next, previous) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, Key::Space),
+                i.consume_key(Modifiers::COMMAND, Key::ArrowRight),
+                i.consume_key(Modifiers::COMMAND, Key::ArrowLeft),
+            )
+        });
+        if toggle {
+            self.player.toggle_pause();
+        }
+        if next && snapshot.has_next {
+            self.player.next();
+        }
+        if previous && snapshot.has_previous {
+            self.player.previous();
         }
     }
 
@@ -257,6 +278,7 @@ impl eframe::App for MyTubeApp {
         }
 
         let snapshot = self.player.snapshot();
+        self.handle_shortcuts(&ctx, &snapshot);
 
         if matches!(
             snapshot.playback.status,
@@ -278,7 +300,6 @@ impl eframe::App for MyTubeApp {
                 self.render_header(ui, &snapshot, &palette);
                 ui.add_space(2.0);
                 self.render_banners(ui, &snapshot, &palette);
-                self.render_url_bar(ui, &palette);
                 render_now_playing(
                     ui,
                     &self.player,
@@ -286,6 +307,7 @@ impl eframe::App for MyTubeApp {
                     &mut self.seeking_value,
                     &palette,
                 );
+                self.render_url_bar(ui, &palette);
                 render_lists(ui, &self.player, &snapshot, &mut self.active_tab, &palette);
             });
     }
@@ -293,6 +315,16 @@ impl eframe::App for MyTubeApp {
     fn on_exit(&mut self) {
         self.player.shutdown();
     }
+}
+
+/// Ligne de hauteur fixe : `ui.horizontal` centre chaque élément sur la hauteur
+/// atteinte jusque-là, ce qui décale les premiers quand un suivant est plus haut.
+pub(crate) fn centered_row(ui: &mut egui::Ui, height: f32, content: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), height),
+        Layout::left_to_right(Align::Center),
+        content,
+    );
 }
 
 pub(crate) fn card_frame(p: &ThemePalette) -> Frame {

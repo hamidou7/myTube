@@ -1,12 +1,14 @@
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2,
+    self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Role, Sense, Stroke,
+    UiBuilder, Vec2, WidgetInfo,
 };
 
 use crate::player::{PlayerService, UiSnapshot};
 use crate::theme::ThemePalette;
-use crate::widgets::{IconKind, draw_icon, ghost_button, icon_button};
+use crate::widgets::{IconButton, IconKind, draw_icon, ghost_button, paint_focus_ring};
 
 use super::card_frame;
+use super::player_card::favorite_icon;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListTab {
@@ -94,7 +96,7 @@ fn render_queue_card(
             return;
         }
 
-        let list_h = (ui.available_height() - 4.0).clamp(110.0, 260.0);
+        let list_h = (ui.available_height() - 4.0).max(110.0);
         egui::ScrollArea::vertical()
             .max_height(list_h)
             .auto_shrink([false, false])
@@ -103,11 +105,7 @@ fn render_queue_card(
                 for (idx, item) in snapshot.items.iter().enumerate() {
                     let is_current = snapshot.current_index == Some(idx);
                     let is_fav = snapshot.favorites.iter().any(|f| f.url == item.url);
-                    let (star_kind, star_color) = if is_fav {
-                        (IconKind::StarFilled, p.gold)
-                    } else {
-                        (IconKind::StarOutline, p.text_muted)
-                    };
+                    let star = favorite_icon(is_fav, p);
 
                     let row = MediaRowSpec {
                         title: &item.title,
@@ -118,7 +116,7 @@ fn render_queue_card(
                         } else {
                             RowLeading::None
                         },
-                        primary_action: (star_kind, star_color, "Ajouter / retirer des favoris"),
+                        primary_action: star,
                         remove_tooltip: "Retirer de la file",
                     };
 
@@ -158,7 +156,7 @@ fn render_favorites_card(
             .and_then(|idx| snapshot.items.get(idx))
             .map(|i| i.url.as_str());
 
-        let list_h = (ui.available_height() - 4.0).clamp(110.0, 260.0);
+        let list_h = (ui.available_height() - 4.0).max(110.0);
         egui::ScrollArea::vertical()
             .max_height(list_h)
             .auto_shrink([false, false])
@@ -216,81 +214,87 @@ struct MediaRowSpec<'a> {
 }
 
 fn render_media_row(ui: &mut egui::Ui, spec: &MediaRowSpec<'_>, p: &ThemePalette) -> RowClick {
-    let mut click = RowClick::None;
+    let size = Vec2::new(ui.available_width(), 32.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, spec.highlighted, spec.title));
+    let mut click = if response.clicked() {
+        RowClick::Select
+    } else {
+        RowClick::None
+    };
+    if !ui.is_rect_visible(rect) {
+        return click;
+    }
+
+    let radius = CornerRadius::same(7);
+    // `contains_pointer` reste vrai au-dessus des boutons de la ligne.
     let row_bg = if spec.highlighted {
         p.row_active
+    } else if response.contains_pointer() {
+        p.row_hover
     } else {
         Color32::TRANSPARENT
     };
+    ui.painter().rect_filled(rect, radius, row_bg);
+    paint_focus_ring(ui, rect.shrink(2.0), radius, &response, p);
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(spec.hover_text);
 
-    Frame::new()
-        .fill(row_bg)
-        .corner_radius(CornerRadius::same(7))
-        .inner_margin(Margin::symmetric(8, 5))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                match spec.leading {
-                    RowLeading::None => {}
-                    RowLeading::ActiveBar => {
-                        let (bar, _) = ui.allocate_exact_size(Vec2::new(3.0, 16.0), Sense::hover());
-                        ui.painter()
-                            .rect_filled(bar, CornerRadius::same(2), p.accent);
-                    }
-                    RowLeading::Star => {
-                        let (star_r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                        draw_icon(ui.painter(), star_r, IconKind::StarFilled, p.gold);
-                    }
-                }
+    // `new_child` ne réserve pas d'espace : la ligne a déjà le sien.
+    let mut content = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect.shrink2(Vec2::new(8.0, 4.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    let ui = &mut content;
 
-                let actions_w = 56.0;
-                let text_w = (ui.available_width() - actions_w).max(80.0);
-                let title_color = if spec.highlighted {
-                    p.accent
-                } else {
-                    p.text_primary
-                };
+    match spec.leading {
+        RowLeading::None => {}
+        RowLeading::ActiveBar => {
+            let (bar, _) = ui.allocate_exact_size(Vec2::new(3.0, 16.0), Sense::hover());
+            ui.painter()
+                .rect_filled(bar, CornerRadius::same(2), p.accent);
+        }
+        RowLeading::Star => {
+            let (star, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+            draw_icon(ui.painter(), star, IconKind::StarFilled, p.gold);
+        }
+    }
 
-                let selected = ui
-                    .allocate_ui_with_layout(
-                        Vec2::new(text_w, 22.0),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            let lbl = egui::Label::new(
-                                RichText::new(spec.title).size(12.5).color(title_color),
-                            )
-                            .truncate()
-                            .sense(Sense::click());
-                            ui.add(lbl)
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text(spec.hover_text)
-                                .clicked()
-                        },
-                    )
-                    .inner;
-                if selected {
-                    click = RowClick::Select;
-                }
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        if IconButton::new(IconKind::Close, spec.remove_tooltip)
+            .size(24.0)
+            .color(p.text_muted)
+            .show(ui, p)
+            .clicked()
+        {
+            click = RowClick::Remove;
+        }
+        let (kind, color, label) = spec.primary_action;
+        if IconButton::new(kind, label)
+            .size(24.0)
+            .color(color)
+            .show(ui, p)
+            .clicked()
+        {
+            click = RowClick::PrimaryAction;
+        }
 
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    if icon_button(ui, 24.0, IconKind::Close, p.text_muted, false, true, p)
-                        .on_hover_text(spec.remove_tooltip)
-                        .clicked()
-                    {
-                        click = RowClick::Remove;
-                    }
-
-                    let (icon_kind, icon_color, tip) = spec.primary_action;
-                    if icon_button(ui, 24.0, icon_kind, icon_color, false, true, p)
-                        .on_hover_text(tip)
-                        .clicked()
-                    {
-                        click = RowClick::PrimaryAction;
-                    }
-                });
-            });
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            let color = if spec.highlighted {
+                p.accent_text
+            } else {
+                p.text_primary
+            };
+            ui.add(
+                egui::Label::new(RichText::new(spec.title).size(12.5).color(color))
+                    .truncate()
+                    .selectable(false),
+            );
         });
+    });
 
     click
 }
