@@ -1,7 +1,9 @@
 //! Tests contre le vrai mpv : `mpv` et `yt-dlp` doivent être installés.
 
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -115,4 +117,48 @@ fn unreachable_url_reports_a_failure_without_a_title() {
             .iter()
             .any(|e| matches!(e, BackendEvent::TitleChanged(_)))
     );
+}
+
+fn is_running(pid: u32) -> bool {
+    let output = if cfg!(windows) {
+        Command::new("tasklist")
+            .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
+            .output()
+    } else {
+        Command::new("ps")
+            .args(["-o", "pid=", "-p", &pid.to_string()])
+            .output()
+    };
+    let stdout = output.expect("process list should be available").stdout;
+    String::from_utf8_lossy(&stdout).contains(&pid.to_string())
+}
+
+/// Joue le rôle de l'application dans `mpv_dies_with_a_killed_application`.
+#[test]
+#[ignore = "lancé par mpv_dies_with_a_killed_application"]
+fn helper_application() {
+    let controller = start();
+    println!("\nMPV_PID={}", controller.process_id().unwrap());
+    thread::sleep(Duration::from_secs(30));
+}
+
+#[test]
+fn mpv_dies_with_a_killed_application() {
+    let mut app = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "helper_application", "--nocapture"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = BufReader::new(app.stdout.take().unwrap())
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|line| line.strip_prefix("MPV_PID=")?.trim().parse::<u32>().ok())
+        .expect("the helper should report the mpv pid");
+    // Laisse mpv terminer son démarrage.
+    thread::sleep(Duration::from_millis(500));
+    assert!(is_running(pid));
+
+    app.kill().unwrap();
+    app.wait().unwrap();
+    wait_for("mpv to exit", || !is_running(pid));
 }
