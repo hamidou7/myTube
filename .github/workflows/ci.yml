@@ -60,6 +60,11 @@ jobs:
           scoop bucket add extras
           scoop install extras/mpv main/yt-dlp
           "$HOME\scoop\shims" | Out-File -FilePath $env:GITHUB_PATH -Append
+          # Scoop ne crée pas de shim pour mpv : son dossier va directement dans le PATH.
+          "$HOME\scoop\apps\mpv\current" | Out-File -FilePath $env:GITHUB_PATH -Append
+          if (-not (Test-Path "$HOME\scoop\apps\mpv\current\mpv.exe")) {
+            throw 'mpv.exe est introuvable'
+          }
 
       - name: Run tests, including real mpv IPC
         timeout-minutes: 15
