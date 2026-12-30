@@ -56,7 +56,7 @@ impl PlayQueue {
 
     pub fn has_next(&self) -> bool {
         match self.current {
-            Some(idx) => self.repeat_one || idx + 1 < self.items.len(),
+            Some(idx) => idx + 1 < self.items.len(),
             None => !self.items.is_empty(),
         }
     }
@@ -108,7 +108,6 @@ impl PlayQueue {
         }
 
         let next_idx = match self.current {
-            Some(idx) if self.repeat_one => idx,
             Some(idx) if idx + 1 < self.items.len() => idx + 1,
             Some(_) => return None,
             None => 0,
@@ -221,15 +220,15 @@ mod tests {
     }
 
     #[test]
-    fn repeat_one_keeps_current_track_on_advance() {
+    fn repeat_one_does_not_prevent_skipping_to_the_next_track() {
         let mut q = PlayQueue::new();
         q.enqueue("https://youtu.be/aaa", "Track A", false);
         q.enqueue("https://youtu.be/bbb", "Track B", false);
         q.select(0);
         q.set_repeat_one(true);
 
-        assert_eq!(q.advance().map(|t| t.title.as_str()), Some("Track A"));
-        assert!(q.has_next());
+        assert_eq!(q.advance().map(|t| t.title.as_str()), Some("Track B"));
+        assert!(!q.has_next());
     }
 
     #[test]

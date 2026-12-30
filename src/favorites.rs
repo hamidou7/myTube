@@ -1,8 +1,9 @@
-use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+
+use crate::storage::{self, JsonFile};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FavoriteStation {
@@ -16,23 +17,55 @@ pub struct FavoriteStation {
 pub struct FavoritesStore {
     path: Option<PathBuf>,
     items: Vec<FavoriteStation>,
+    load_warning: Option<String>,
 }
 
 impl FavoritesStore {
     pub fn load_default() -> Self {
-        let path = default_favorites_path();
-        match path {
-            Some(p) => Self::load_from_path(p),
+        match storage::data_dir() {
+            Some(dir) => Self::load_from_path(dir.join("favorites.json")),
             None => Self::default(),
         }
     }
 
     pub fn load_from_path(path: PathBuf) -> Self {
-        let items = read_favorites(&path).unwrap_or_default();
-        Self {
-            path: Some(path),
-            items,
+        match storage::read_json(&path) {
+            JsonFile::Missing => Self {
+                path: Some(path),
+                ..Self::default()
+            },
+            JsonFile::Loaded(items) => Self {
+                path: Some(path),
+                items,
+                load_warning: None,
+            },
+            JsonFile::Quarantined(backup) => Self {
+                path: Some(path),
+                items: Vec::new(),
+                load_warning: Some(format!(
+                    "Tes favoris étaient illisibles. Le fichier d'origine est conservé : {}",
+                    backup.display()
+                )),
+            },
+            JsonFile::Unusable(err) => Self {
+                path: None,
+                items: Vec::new(),
+                load_warning: Some(format!(
+                    "Favoris inaccessibles ({err}). Les changements ne seront pas sauvegardés."
+                )),
+            },
         }
+    }
+
+    pub fn take_load_warning(&mut self) -> Option<String> {
+        self.load_warning.take()
+    }
+
+    pub fn title_of(&self, url: &str) -> Option<&str> {
+        self.items
+            .iter()
+            .find(|item| item.url == url)
+            .map(|item| item.title.as_str())
     }
 
     pub fn items(&self) -> &[FavoriteStation] {
@@ -51,31 +84,30 @@ impl FavoritesStore {
     ) -> io::Result<bool> {
         let url = url.into();
         let title = title.into();
-        let added = if let Some(existing) = self.items.iter_mut().find(|item| item.url == url) {
+        let mut items = self.items.clone();
+        let added = if let Some(existing) = items.iter_mut().find(|item| item.url == url) {
             if !title.trim().is_empty() {
                 existing.title = title;
             }
             existing.is_playlist = is_playlist;
             false
         } else {
-            self.items.push(FavoriteStation {
+            items.push(FavoriteStation {
                 url,
                 title,
                 is_playlist,
             });
             true
         };
-        self.persist()?;
+        self.commit(items)?;
         Ok(added)
     }
 
     pub fn remove_by_url(&mut self, url: &str) -> io::Result<bool> {
-        let before = self.items.len();
-        self.items.retain(|item| item.url != url);
-        let removed = self.items.len() != before;
-        if removed {
-            self.persist()?;
-        }
+        let mut items = self.items.clone();
+        items.retain(|item| item.url != url);
+        let removed = items.len() != self.items.len();
+        self.commit(items)?;
         Ok(removed)
     }
 
@@ -83,81 +115,34 @@ impl FavoritesStore {
         if index >= self.items.len() {
             return Ok(None);
         }
-        let removed = self.items.remove(index);
-        self.persist()?;
+        let mut items = self.items.clone();
+        let removed = items.remove(index);
+        self.commit(items)?;
         Ok(Some(removed))
     }
 
-    fn persist(&self) -> io::Result<()> {
-        let Some(path) = &self.path else {
+    /// Écrit d'abord, applique ensuite : la mémoire ne diverge jamais du disque.
+    fn commit(&mut self, items: Vec<FavoriteStation>) -> io::Result<()> {
+        if items == self.items {
             return Ok(());
-        };
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_string_pretty(&self.items)
-            .map_err(|e| io::Error::other(e.to_string()))?;
-        let tmp_path = path.with_extension("json.tmp");
-        fs::write(&tmp_path, json)?;
-        fs::rename(&tmp_path, path)?;
+        if let Some(path) = &self.path {
+            storage::write_json(path, &items)?;
+        }
+        self.items = items;
         Ok(())
-    }
-}
-
-fn read_favorites(path: &Path) -> io::Result<Vec<FavoriteStation>> {
-    let raw = fs::read_to_string(path)?;
-    serde_json::from_str(&raw).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-}
-
-pub fn default_favorites_path() -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        let home = std::env::var_os("HOME")?;
-        Some(
-            PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-                .join("myTube")
-                .join("favorites.json"),
-        )
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let appdata = std::env::var_os("APPDATA")?;
-        Some(PathBuf::from(appdata).join("myTube").join("favorites.json"))
-    }
-
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    {
-        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-            return Some(PathBuf::from(xdg).join("mytube").join("favorites.json"));
-        }
-        let home = std::env::var_os("HOME")?;
-        Some(
-            PathBuf::from(home)
-                .join(".config")
-                .join("mytube")
-                .join("favorites.json"),
-        )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::fs;
 
-    fn unique_temp_file(name: &str) -> PathBuf {
-        let pid = std::process::id();
-        std::env::temp_dir()
-            .join(format!("mytube-fav-test-{pid}-{name}"))
-            .join("favorites.json")
-    }
+    use super::*;
 
     #[test]
     fn saves_deduplicates_reloads_and_removes_favorites() {
-        let path = unique_temp_file("roundtrip");
-        let _ = fs::remove_dir_all(path.parent().unwrap());
+        let path = storage::test_dir("favorites").join("favorites.json");
 
         let mut store = FavoritesStore::load_from_path(path.clone());
         assert!(store.items().is_empty());
@@ -186,15 +171,37 @@ mod tests {
     }
 
     #[test]
-    fn falls_back_gracefully_on_corrupted_json() {
-        let path = unique_temp_file("corrupt");
-        let parent = path.parent().unwrap();
-        fs::create_dir_all(parent).unwrap();
+    fn corrupted_file_is_kept_aside_and_never_overwritten() {
+        let dir = storage::test_dir("corrupt");
+        let path = dir.join("favorites.json");
         fs::write(&path, "{not valid json").unwrap();
 
-        let store = FavoritesStore::load_from_path(path.clone());
+        let mut store = FavoritesStore::load_from_path(path);
+        assert!(store.items().is_empty());
+        assert!(store.take_load_warning().is_some());
+        store.upsert("https://youtu.be/new", "New", false).unwrap();
+
+        let backup = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|p| p.to_string_lossy().contains("corrupt-"))
+            .expect("the corrupted file should be kept");
+        assert_eq!(fs::read_to_string(backup).unwrap(), "{not valid json");
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_write_leaves_favorites_unchanged() {
+        let dir = storage::test_dir("unwritable");
+        let blocker = dir.join("blocker");
+        let mut store = FavoritesStore::load_from_path(dir.join("favorites.json"));
+        fs::write(&blocker, "").unwrap();
+        store.path = Some(blocker.join("favorites.json"));
+
+        assert!(store.upsert("https://youtu.be/x", "X", false).is_err());
         assert!(store.items().is_empty());
 
-        let _ = fs::remove_dir_all(parent);
+        let _ = fs::remove_dir_all(dir);
     }
 }

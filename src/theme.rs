@@ -19,6 +19,9 @@ pub struct ThemePalette {
     pub text_secondary: Color32,
     pub text_muted: Color32,
     pub accent: Color32,
+    /// Accent lisible en texte, sur carte comme sur ligne active.
+    pub accent_text: Color32,
+    pub focus_ring: Color32,
     pub accent_hover: Color32,
     pub accent_soft: Color32,
     pub gold: Color32,
@@ -54,14 +57,16 @@ impl ThemePalette {
             segment_active: Color32::from_rgb(255, 255, 255),
             track_bg: Color32::from_rgb(224, 224, 230),
             text_primary: Color32::from_rgb(28, 28, 30),
-            text_secondary: Color32::from_rgb(99, 99, 102),
-            text_muted: Color32::from_rgb(142, 142, 147),
-            accent: Color32::from_rgb(232, 56, 52),
-            accent_hover: Color32::from_rgb(212, 43, 39),
+            text_secondary: Color32::from_rgb(78, 78, 82),
+            text_muted: Color32::from_rgb(104, 104, 110),
+            accent: Color32::from_rgb(214, 40, 36),
+            accent_text: Color32::from_rgb(190, 30, 27),
+            focus_ring: Color32::from_rgb(0, 95, 204),
+            accent_hover: Color32::from_rgb(190, 32, 28),
             accent_soft: Color32::from_rgb(254, 234, 233),
-            gold: Color32::from_rgb(212, 144, 0),
+            gold: Color32::from_rgb(176, 114, 0),
             status_playing: Color32::from_rgb(36, 138, 61),
-            status_loading: Color32::from_rgb(198, 128, 0),
+            status_loading: Color32::from_rgb(166, 104, 0),
             status_paused: Color32::from_rgb(56, 114, 216),
             error_bg: Color32::from_rgb(254, 235, 235),
             error_text: Color32::from_rgb(176, 32, 32),
@@ -85,9 +90,11 @@ impl ThemePalette {
             track_bg: Color32::from_rgb(52, 54, 66),
             text_primary: Color32::from_rgb(244, 245, 248),
             text_secondary: Color32::from_rgb(176, 180, 192),
-            text_muted: Color32::from_rgb(126, 131, 146),
-            accent: Color32::from_rgb(238, 68, 62),
-            accent_hover: Color32::from_rgb(255, 86, 80),
+            text_muted: Color32::from_rgb(150, 155, 170),
+            accent: Color32::from_rgb(214, 48, 43),
+            accent_text: Color32::from_rgb(255, 128, 122),
+            focus_ring: Color32::from_rgb(120, 174, 255),
+            accent_hover: Color32::from_rgb(196, 40, 36),
             accent_soft: Color32::from_rgb(64, 32, 34),
             gold: Color32::from_rgb(245, 195, 68),
             status_playing: Color32::from_rgb(74, 222, 128),
@@ -172,61 +179,60 @@ mod tests {
         (bright + 0.05) / (dark + 0.05)
     }
 
-    fn assert_palette_accessible(p: ThemePalette, name: &str) {
-        let checks = [
-            (
-                "text_primary on surface_bg",
-                p.text_primary,
-                p.surface_bg,
-                4.5,
-            ),
-            ("text_primary on card_bg", p.text_primary, p.card_bg, 4.5),
-            (
-                "text_primary on control_bg",
-                p.text_primary,
-                p.control_bg,
-                4.5,
-            ),
-            (
-                "text_primary on segment_active",
-                p.text_primary,
-                p.segment_active,
-                4.5,
-            ),
-            (
-                "text_primary on row_active",
-                p.text_primary,
-                p.row_active,
-                4.5,
-            ),
-            (
-                "text_secondary on surface_bg",
-                p.text_secondary,
-                p.surface_bg,
-                4.5,
-            ),
-            (
-                "text_secondary on card_bg",
-                p.text_secondary,
-                p.card_bg,
-                4.5,
-            ),
-            ("error_text on error_bg", p.error_text, p.error_bg, 4.5),
-            ("white on accent", Color32::WHITE, p.accent, 3.0),
-        ];
+    /// Toutes les associations texte / fond utilisées par l'interface.
+    fn text_pairs(p: &ThemePalette) -> Vec<(&'static str, Color32, Color32)> {
+        vec![
+            ("primary / surface", p.text_primary, p.surface_bg),
+            ("primary / card", p.text_primary, p.card_bg),
+            ("primary / input", p.text_primary, p.input_bg),
+            ("primary / control", p.text_primary, p.control_bg),
+            ("primary / segment", p.text_primary, p.segment_active),
+            ("primary / row hover", p.text_primary, p.row_hover),
+            ("secondary / surface", p.text_secondary, p.surface_bg),
+            ("secondary / card", p.text_secondary, p.card_bg),
+            ("secondary / control", p.text_secondary, p.control_bg),
+            ("secondary / segment", p.text_secondary, p.segment_bg),
+            ("muted / surface", p.text_muted, p.surface_bg),
+            ("muted / card", p.text_muted, p.card_bg),
+            ("muted / input", p.text_muted, p.input_bg),
+            ("accent text / card", p.accent_text, p.card_bg),
+            ("accent text / active row", p.accent_text, p.row_active),
+            ("error / error bg", p.error_text, p.error_bg),
+            ("white / accent", Color32::WHITE, p.accent),
+            ("white / accent hover", Color32::WHITE, p.accent_hover),
+        ]
+    }
 
-        for (label, fg, bg, min_ratio) in checks {
-            let ratio = contrast_ratio(fg, bg);
-            assert!(
-                ratio >= min_ratio,
-                "{name} palette failed WCAG contrast for {label}: got {ratio:.2}, expected >= {min_ratio:.2}"
-            );
-        }
+    /// Éléments graphiques porteurs de sens : 3:1 suffit.
+    fn graphic_pairs(p: &ThemePalette) -> Vec<(&'static str, Color32, Color32)> {
+        vec![
+            ("focus ring / card", p.focus_ring, p.card_bg),
+            ("focus ring / surface", p.focus_ring, p.surface_bg),
+            ("star / card", p.gold, p.card_bg),
+            ("star / active row", p.gold, p.row_active),
+            ("active icon", p.accent_text, p.accent_soft),
+            ("status playing", p.status_playing, p.control_bg),
+            ("status loading", p.status_loading, p.control_bg),
+            ("status paused", p.status_paused, p.control_bg),
+        ]
     }
 
     #[test]
     fn light_and_dark_palettes_meet_wcag_contrast_ratios() {
-        assert_palette_accessible(ThemePalette::light(), "light");
-        assert_palette_accessible(ThemePalette::dark(), "dark");
+        let mut failures = Vec::new();
+        for (name, p) in [
+            ("light", ThemePalette::light()),
+            ("dark", ThemePalette::dark()),
+        ] {
+            for (pairs, minimum) in [(text_pairs(&p), 4.5), (graphic_pairs(&p), 3.0)] {
+                for (label, fg, bg) in pairs {
+                    let ratio = contrast_ratio(fg, bg);
+                    if ratio < minimum {
+                        failures.push(format!("{name}: {label} = {ratio:.2} < {minimum}"));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 }

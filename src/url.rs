@@ -10,17 +10,20 @@ const YOUTUBE_HOSTS: &[&str] = &[
     "www.youtu.be",
 ];
 
+/// Début du titre provisoire d'une playlist dont on ne connaît que l'identifiant.
+pub const PLAYLIST_FALLBACK_PREFIX: &str = "Playlist (";
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum UrlError {
-    #[error("URL is empty")]
+    #[error("le lien est vide")]
     Empty,
-    #[error("invalid URL format")]
+    #[error("ce lien n'est pas valide")]
     InvalidFormat,
-    #[error("only http and https URLs are supported")]
+    #[error("seuls les liens http et https sont acceptés")]
     UnsupportedScheme,
-    #[error("only YouTube links are supported")]
+    #[error("seuls les liens YouTube sont acceptés")]
     UnsupportedHost,
-    #[error("missing video or playlist identifier in YouTube URL")]
+    #[error("ce lien YouTube ne contient ni vidéo ni playlist")]
     MissingMediaId,
 }
 
@@ -67,7 +70,7 @@ pub fn parse_youtube_url(raw: &str) -> Result<YouTubeLink, UrlError> {
     let is_playlist = video_id.is_none() && playlist_id.is_some();
     let fallback_title = match (&video_id, &playlist_id) {
         (Some(vid), _) => format!("YouTube ({vid})"),
-        (None, Some(list)) => format!("Playlist ({list})"),
+        (None, Some(list)) => format!("{PLAYLIST_FALLBACK_PREFIX}{list})"),
         (None, None) => return Err(UrlError::MissingMediaId),
     };
 

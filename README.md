@@ -12,12 +12,15 @@ Lecteur radio YouTube en arrière-plan pour **macOS** et **Windows**, écrit en 
 - Petite fenêtre native (`egui` / `eframe`) : champ de lien, titre en cours, barre de progression / seek, volume, mute, boucle, file d'attente.
 - **Favoris / stations radio sauvegardés** : sauvegarde locale en JSON (`~/Library/Application Support/myTube/favorites.json` sur macOS, `%APPDATA%\myTube\favorites.json` sur Windows) et lancement en 1 clic.
 - Contrôle natif par les touches média du clavier et les écouteurs/AirPods (`souvlaki`).
+- Playlists lues en entier, « Suivant » passe à la piste suivante de la playlist. Une piste illisible est sautée automatiquement (arrêt après 3 échecs de suite).
+- Volume, répétition et file d'attente retrouvés au lancement suivant (`session.json`, à côté des favoris).
+- Raccourcis : `Espace` lecture / pause, `⌘`/`Ctrl` + `←` `→` piste précédente / suivante, `Tab` pour naviguer au clavier.
 - Fermer la fenêtre la masque en arrière-plan ; seul **Quitter** arrête la lecture et `mpv`.
 
 ## Prérequis
 
 - **macOS** : `brew install rust mpv yt-dlp`
-- **Windows** : Rust (`rustup`), `mpv` et `yt-dlp` dans le `PATH` (ex. `winget install mpv.net yt-dlp.yt-dlp` ou `scoop install mpv yt-dlp`).
+- **Windows** : Rust (`rustup`), `mpv` et `yt-dlp` dans le `PATH` (ex. `scoop bucket add extras` puis `scoop install mpv yt-dlp`). Attention : `mpv.net` ne convient pas, il ne fournit pas `mpv.exe`.
 
 ## Lancer en développement
 
@@ -47,6 +50,12 @@ git push origin v0.1.0
 ```bash
 cargo test
 ```
+
+Les tests d'intégration pilotent le vrai `mpv` : `mpv` et `yt-dlp` doivent être installés.
+
+## En cas de problème
+
+Le journal `mytube.log`, dans le même dossier que `favorites.json`, contient les erreurs de `mpv` et de `yt-dlp`. Un `favorites.json` illisible n'est jamais écrasé : il est renommé en `favorites.corrupt-….json`.
 
 ## Mettre à jour `yt-dlp` si YouTube bloque un flux
 

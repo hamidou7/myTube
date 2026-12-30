@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="myTube"
 BIN_NAME="mytube"
-VERSION="0.1.0"
+VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT_DIR/Cargo.toml" | head -n 1)"
 BUNDLE_ID="com.mytube.radio"
 
 SKIP_BUILD=false
@@ -23,7 +23,7 @@ for arg in "$@"; do
 done
 
 if [ "$SKIP_BUILD" = false ]; then
-    cargo build --release --manifest-path "$ROOT_DIR/Cargo.toml"
+    cargo build --release --locked --manifest-path "$ROOT_DIR/Cargo.toml"
 fi
 
 BIN_PATH="$ROOT_DIR/target/release/$BIN_NAME"
