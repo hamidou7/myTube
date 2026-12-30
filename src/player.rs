@@ -150,6 +150,26 @@ impl PlayerService {
         )
     }
 
+    pub fn add_favorite_url(&self, raw: &str) -> Result<String, String> {
+        let parsed = parse_youtube_url(raw).map_err(|e| e.to_string())?;
+        let mut store = self
+            .favorites
+            .lock()
+            .map_err(|_| "stockage des favoris indisponible".to_owned())?;
+        store
+            .upsert(
+                parsed.normalized_url,
+                parsed.fallback_title.clone(),
+                parsed.is_playlist,
+            )
+            .map_err(|e| format!("Impossible de sauvegarder le favori : {e}"))?;
+        drop(store);
+        self.clear_error();
+        self.set_notice(format!("Ajouté aux favoris : {}", parsed.fallback_title));
+        (self.repaint)();
+        Ok(parsed.fallback_title)
+    }
+
     pub fn paste_and_play(&self) -> Result<String, String> {
         let mut clipboard = arboard::Clipboard::new()
             .map_err(|e| format!("Impossible d'accéder au presse-papiers : {e}"))?;

@@ -32,7 +32,8 @@ fn main() -> eframe::Result {
         "myTube",
         options,
         Box::new(|cc| {
-            cc.egui_ctx.set_visuals(egui::Visuals::dark());
+            cc.egui_ctx.set_theme(egui::Theme::Dark);
+            cc.egui_ctx.set_visuals(mytube::ui::dark_visuals());
 
             let ctx_for_repaint = cc.egui_ctx.clone();
             let repaint: RepaintCallback = Arc::new(move || {

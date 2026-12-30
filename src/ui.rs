@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke, Vec2, Visuals};
 
 use crate::media_keys::MediaKeysBridge;
 use crate::mpv::protocol::{PlaybackStatus, format_time};
@@ -11,14 +11,44 @@ use crate::tray::TrayHandle;
 
 const ACCENT: Color32 = Color32::from_rgb(232, 56, 52);
 const GOLD: Color32 = Color32::from_rgb(245, 195, 68);
-const SURFACE_BG: Color32 = Color32::from_rgb(24, 24, 28);
-const CARD_BG: Color32 = Color32::from_rgb(34, 34, 40);
-const TEXT_MUTED: Color32 = Color32::from_rgb(156, 160, 170);
+const SURFACE_BG: Color32 = Color32::from_rgb(22, 22, 26);
+const CARD_BG: Color32 = Color32::from_rgb(33, 34, 40);
+const TAB_ACTIVE_BG: Color32 = Color32::from_rgb(56, 58, 70);
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(240, 242, 246);
+const TEXT_MUTED: Color32 = Color32::from_rgb(162, 167, 178);
+
+pub fn dark_visuals() -> Visuals {
+    let mut v = Visuals::dark();
+    v.panel_fill = SURFACE_BG;
+    v.window_fill = SURFACE_BG;
+    v.extreme_bg_color = Color32::from_rgb(20, 20, 24);
+    v.faint_bg_color = Color32::from_rgb(38, 39, 46);
+    v.widgets.noninteractive.fg_stroke.color = TEXT_PRIMARY;
+    v.widgets.inactive.bg_fill = Color32::from_rgb(48, 50, 60);
+    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(44, 46, 56);
+    v.widgets.inactive.fg_stroke.color = TEXT_PRIMARY;
+    v.widgets.hovered.bg_fill = Color32::from_rgb(64, 66, 78);
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(60, 62, 74);
+    v.widgets.hovered.fg_stroke.color = Color32::WHITE;
+    v.widgets.active.bg_fill = Color32::from_rgb(76, 78, 92);
+    v.widgets.active.fg_stroke.color = Color32::WHITE;
+    v.selection.bg_fill = Color32::from_rgb(66, 98, 150);
+    v.selection.stroke.color = Color32::WHITE;
+    v
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ListTab {
     Queue,
     Favorites,
+}
+
+fn initial_tab(has_favorites: bool) -> ListTab {
+    if has_favorites {
+        ListTab::Favorites
+    } else {
+        ListTab::Queue
+    }
 }
 
 pub struct MyTubeApp {
@@ -40,6 +70,7 @@ impl MyTubeApp {
         window_visible: Arc<AtomicBool>,
         quitting: Arc<AtomicBool>,
     ) -> Self {
+        let has_favorites = !player.snapshot().favorites.is_empty();
         Self {
             player,
             _tray: tray,
@@ -48,7 +79,7 @@ impl MyTubeApp {
             window_visible,
             quitting,
             seeking_value: None,
-            active_tab: ListTab::Queue,
+            active_tab: initial_tab(has_favorites),
         }
     }
 
@@ -82,6 +113,7 @@ impl MyTubeApp {
 
     fn render_url_bar(&mut self, ui: &mut egui::Ui) {
         card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.label(
                 RichText::new("Coller un lien YouTube (vidéo, live ou playlist)")
                     .size(12.0)
@@ -112,6 +144,14 @@ impl MyTubeApp {
                 }
 
                 if ui
+                    .button("+ Favori")
+                    .on_hover_text("Enregistrer ce lien dans tes favoris")
+                    .clicked()
+                {
+                    self.submit_favorite();
+                }
+
+                if ui
                     .button("Coller & lire")
                     .on_hover_text("Lit directement le lien YouTube copié dans le presse-papiers")
                     .clicked()
@@ -124,6 +164,7 @@ impl MyTubeApp {
 
     fn render_now_playing(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot) {
         card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
             let current_title = current_display_title(snapshot);
             ui.horizontal(|ui| {
                 ui.label(
@@ -137,7 +178,7 @@ impl MyTubeApp {
                         let (label, color) = if snapshot.current_is_favorite {
                             ("★ Favori", GOLD)
                         } else {
-                            ("☆ Favori", TEXT_MUTED)
+                            ("☆ Favori", TEXT_PRIMARY)
                         };
                         if ui
                             .small_button(RichText::new(label).color(color))
@@ -227,7 +268,12 @@ impl MyTubeApp {
                 }
 
                 let mut repeat = snapshot.repeat_one;
-                if ui.toggle_value(&mut repeat, "Boucle").changed() {
+                let repeat_btn = egui::Button::new(
+                    RichText::new("Boucle").color(if repeat { Color32::WHITE } else { TEXT_PRIMARY }),
+                )
+                .fill(if repeat { ACCENT } else { Color32::from_rgb(48, 50, 60) });
+                if ui.add(repeat_btn).clicked() {
+                    repeat = !repeat;
                     self.player.set_repeat_one(repeat);
                 }
             });
@@ -259,22 +305,22 @@ impl MyTubeApp {
 
     fn render_lists(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot) {
         ui.horizontal(|ui| {
+            let queue_active = self.active_tab == ListTab::Queue;
             let queue_label = format!("File d'attente ({})", snapshot.items.len());
-            if ui
-                .selectable_label(self.active_tab == ListTab::Queue, RichText::new(queue_label).strong())
-                .clicked()
-            {
+            let queue_btn = tab_button(queue_label, queue_active, TEXT_PRIMARY);
+            if ui.add(queue_btn).clicked() {
                 self.active_tab = ListTab::Queue;
             }
 
+            let fav_active = self.active_tab == ListTab::Favorites;
+            let fav_color = if fav_active || !snapshot.favorites.is_empty() {
+                GOLD
+            } else {
+                TEXT_PRIMARY
+            };
             let fav_label = format!("★ Favoris ({})", snapshot.favorites.len());
-            if ui
-                .selectable_label(
-                    self.active_tab == ListTab::Favorites,
-                    RichText::new(fav_label).strong(),
-                )
-                .clicked()
-            {
+            let fav_btn = tab_button(fav_label, fav_active, fav_color);
+            if ui.add(fav_btn).clicked() {
                 self.active_tab = ListTab::Favorites;
             }
 
@@ -297,6 +343,7 @@ impl MyTubeApp {
 
     fn render_queue_card(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot) {
         card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
             if snapshot.items.is_empty() {
                 ui.label(
                     RichText::new("Colle un lien YouTube ci-dessus ou lance un favori.")
@@ -316,7 +363,7 @@ impl MyTubeApp {
 
                         ui.horizontal(|ui| {
                             let prefix = if is_current { ">" } else { " " };
-                            let label_color = if is_current { ACCENT } else { Color32::LIGHT_GRAY };
+                            let label_color = if is_current { ACCENT } else { TEXT_PRIMARY };
                             let text = RichText::new(format!("{prefix} {}. {}", idx + 1, item.title))
                                 .size(12.5)
                                 .color(label_color);
@@ -354,10 +401,11 @@ impl MyTubeApp {
 
     fn render_favorites_card(&mut self, ui: &mut egui::Ui, snapshot: &UiSnapshot) {
         card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
             if snapshot.favorites.is_empty() {
                 ui.label(
                     RichText::new(
-                        "Aucun favori sauvegardé. Clique sur ☆ Favori sur une piste ou un live.",
+                        "Aucun favori sauvegardé. Clique sur + Favori ou ☆ Favori sur une piste.",
                     )
                     .size(12.0)
                     .color(TEXT_MUTED),
@@ -373,7 +421,7 @@ impl MyTubeApp {
                         ui.horizontal(|ui| {
                             let text = RichText::new(format!("★ {}", fav.title))
                                 .size(12.5)
-                                .color(Color32::LIGHT_GRAY);
+                                .color(TEXT_PRIMARY);
                             if ui
                                 .selectable_label(false, text)
                                 .on_hover_text(&fav.url)
@@ -410,6 +458,7 @@ impl MyTubeApp {
                 .corner_radius(CornerRadius::same(6))
                 .inner_margin(Margin::same(8))
                 .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(err)
@@ -448,6 +497,20 @@ impl MyTubeApp {
         }
         match self.player.enqueue_url(&raw) {
             Ok(_) => self.url_input.clear(),
+            Err(err) => self.player.set_error(err),
+        }
+    }
+
+    fn submit_favorite(&mut self) {
+        let raw = self.url_input.trim().to_owned();
+        if raw.is_empty() {
+            return;
+        }
+        match self.player.add_favorite_url(&raw) {
+            Ok(_) => {
+                self.url_input.clear();
+                self.active_tab = ListTab::Favorites;
+            }
             Err(err) => self.player.set_error(err),
         }
     }
@@ -507,8 +570,20 @@ fn card_frame() -> Frame {
     Frame::new()
         .fill(CARD_BG)
         .corner_radius(CornerRadius::same(8))
-        .stroke(Stroke::new(1.0, Color32::from_rgb(48, 48, 56)))
+        .stroke(Stroke::new(1.0, Color32::from_rgb(52, 54, 64)))
         .inner_margin(Margin::same(10))
+}
+
+fn tab_button(label: String, active: bool, text_color: Color32) -> egui::Button<'static> {
+    let fill = if active { TAB_ACTIVE_BG } else { CARD_BG };
+    let stroke = if active {
+        Stroke::new(1.0, ACCENT)
+    } else {
+        Stroke::new(1.0, Color32::from_rgb(52, 54, 64))
+    };
+    egui::Button::new(RichText::new(label).strong().color(text_color))
+        .fill(fill)
+        .stroke(stroke)
 }
 
 fn status_badge(status: PlaybackStatus) -> (&'static str, Color32) {
@@ -531,4 +606,15 @@ fn current_display_title(snapshot: &UiSnapshot) -> String {
         return item.title.clone();
     }
     "Prêt à écouter".to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opens_on_favorites_tab_when_saved_favorites_exist() {
+        assert_eq!(initial_tab(true), ListTab::Favorites);
+        assert_eq!(initial_tab(false), ListTab::Queue);
+    }
 }
