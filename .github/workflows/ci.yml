@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -21,6 +24,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -41,7 +46,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Invoke-RestMethod get.scoop.sh -OutFile install-scoop.ps1
+          $ErrorActionPreference = 'Stop'
+          # Installateur épinglé : changer le commit impose de changer l'empreinte.
+          $commit = 'e983215f03f87e63e341337fe106fb5fc9c35bd1'
+          $sha256 = '4d2e09ddc6deba5268dc8125f5234c16327cc3f39b104172e91fe3838ac9c639'
+          Invoke-WebRequest "https://raw.githubusercontent.com/ScoopInstaller/Install/$commit/install.ps1" -OutFile install-scoop.ps1
+          if ((Get-FileHash install-scoop.ps1 -Algorithm SHA256).Hash -ne $sha256) {
+            throw 'Empreinte inattendue pour install-scoop.ps1'
+          }
           ./install-scoop.ps1 -RunAsAdmin
           Remove-Item install-scoop.ps1
           $env:PATH = "$HOME\scoop\shims;$env:PATH"
@@ -61,10 +73,15 @@ jobs:
 
   security-audit:
     name: Dependency Security Audit
+    permissions:
+      contents: read
+      checks: write
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Run RustSec advisory audit
         uses: rustsec/audit-check@v2
